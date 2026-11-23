@@ -73,6 +73,15 @@ import {
 } from '../support/brand-section-edits.js';
 import { requireOrgCapability } from '../support/org-capability-gate.js';
 import {
+  KNOWLEDGE_BASE_DISABLED_CODE,
+  KNOWLEDGE_BASE_DOMAIN_INVALID_CODE,
+  getKnowledgeBaseDomains,
+  isKnowledgeBaseEnabled,
+  knowledgeBaseUnavailableError,
+  normalizeKnowledgeBaseDomain,
+  setKnowledgeBaseDomain,
+} from '../support/knowledge-base.js';
+import {
   listPrompts,
   getPromptById,
   upsertPrompts,
@@ -2612,6 +2621,222 @@ function BrandsController(ctx, log, env) {
     } catch (error) {
       const clientError = error?.status >= 400 && error.status < 500;
       log[clientError ? 'warn' : 'error'](`Error dismissing brand context suggestion ${brandId} for organization ${spaceCatId}`, errorDiagnosticFields(error));
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * Shared guards for the brand knowledge base routes (LLMO-10196): valid UUIDs, org
+   * membership and LLMO read access, a live brand, and the abv_claims_knowledge_base flag
+   * for that brand (off answers 404, so the routes stay invisible outside the EA).
+   * @returns {Promise<{ refused: Response|null, organization?: any, brand?: any }>}
+   */
+  async function guardKnowledgeBase(context) {
+    const { spaceCatId, brandId } = context.params || {};
+    if (!isValidUUID(spaceCatId)) {
+      return { refused: badRequest('Organization ID must be a valid UUID') };
+    }
+    if (!isValidUUID(brandId)) {
+      return { refused: badRequest('Brand ID must be a valid UUID') };
+    }
+
+    const organization = await getOrganizationOrNotFound(spaceCatId);
+    if (organization.status) {
+      return { refused: organization };
+    }
+    if (!await accessControlUtil.hasAccess(organization)) {
+      return { refused: forbidden('User does not have access to this organization') };
+    }
+    if (!await canReadBrandProfile(context, organization)) {
+      return { refused: forbidden('LLMO product access is required to use the knowledge base') };
+    }
+    const unavailable = requirePostgrestForV2Config(context);
+    if (unavailable) {
+      return { refused: unavailable };
+    }
+
+    const { postgrestClient } = context.dataAccess.services;
+    const brand = await getBrandIdentity(spaceCatId, brandId, postgrestClient);
+    if (!brand || brand.status === 'deleted') {
+      return { refused: notFound(`Brand not found: ${brandId}`) };
+    }
+    if (!await isKnowledgeBaseEnabled({
+      organizationId: spaceCatId, brandId: brand.id, postgrestClient,
+    })) {
+      const message = 'The knowledge base is not enabled for this brand';
+      return {
+        refused: createResponse(
+          { message, code: KNOWLEDGE_BASE_DISABLED_CODE },
+          404,
+          { [HEADER_ERROR]: message },
+        ),
+      };
+    }
+    return { refused: null, organization, brand };
+  }
+
+  /**
+   * Validates the domain of one knowledge base write, from the body (add) or the path
+   * (delete).
+   * @param {object} context
+   * @param {{ domainFromPath?: boolean }} options
+   * @returns {{ refused: Response|null, domain?: string }}
+   */
+  function parseKnowledgeBaseWrite(context, { domainFromPath }) {
+    const body = context.data || {};
+    let rawDomain = body.domain;
+    if (domainFromPath) {
+      try {
+        rawDomain = decodeURIComponent(context.params?.domain ?? '');
+      } catch {
+        return { refused: badRequest('domain is not a valid path segment') };
+      }
+    }
+    const { domain, error } = normalizeKnowledgeBaseDomain(rawDomain);
+    if (error) {
+      return {
+        refused: createResponse(
+          { message: error, code: KNOWLEDGE_BASE_DOMAIN_INVALID_CODE },
+          typeof rawDomain === 'string' ? 422 : 400,
+          { [HEADER_ERROR]: cleanupHeaderValue(error) },
+        ),
+      };
+    }
+    return { refused: null, domain };
+  }
+
+  /**
+   * Shared body of the two knowledge base writes: guards, the llmo/can_configure gate, body
+   * validation and one wrpc_set_knowledge_base_domain call. Authorization runs before
+   * validation, so callers outside the EA get 403/404, never a 400/422 about the body. Each
+   * route handler calls requireOrgCapability itself through `gate` so the FACS write-gate
+   * tripwire sees it in the handler.
+   * @param {object} context
+   * @param {{ action: string, domainFromPath?: boolean,
+   *   gate: (organization: any, brand: any) => Promise<Response|null> }} options
+   */
+  async function writeKnowledgeBaseDomain(context, { action, domainFromPath, gate }) {
+    const { spaceCatId } = context.params || {};
+    const { refused, organization, brand } = await guardKnowledgeBase(context);
+    if (refused) {
+      return { response: refused };
+    }
+    const denied = await gate(organization, brand);
+    if (denied) {
+      return { response: denied };
+    }
+    const parsed = parseKnowledgeBaseWrite(context, { domainFromPath });
+    if (parsed.refused) {
+      return { response: parsed.refused };
+    }
+    const row = await setKnowledgeBaseDomain({
+      organizationId: spaceCatId,
+      brandId: brand.id,
+      domain: /** @type {string} */ (parsed.domain),
+      action: /** @type {any} */ (action),
+      // Same writer identity as the brand documents route; 'system' only when there is none.
+      updatedBy: resolveCallerImsUserId(context) ?? 'system',
+      postgrestClient: context.dataAccess.services.postgrestClient,
+    });
+    return { row };
+  }
+
+  function logKnowledgeBaseError(error, what, brandId, spaceCatId) {
+    // 4xx rejections are client errors; keep ERROR for server-side failures.
+    const clientError = error?.status >= 400 && error.status < 500;
+    log[clientError ? 'warn' : 'error'](`Error ${what} knowledge base of brand ${brandId} in organization ${spaceCatId}`, errorDiagnosticFields(error));
+  }
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/knowledge-base/domains — the brand's active
+   * fact-check domains for Brand Claims, with readiness and the customer limit.
+   * `ready` is false while the brand has no rows; the list accepts customer changes only
+   * after that. The tables grant SELECT to the writer role only, so the read always uses the
+   * writer client and answers 503 knowledge_base_unavailable when there is none.
+   */
+  const getKnowledgeBaseDomainsForOrg = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+    try {
+      const { refused, brand } = await guardKnowledgeBase(context);
+      if (refused) {
+        return refused;
+      }
+      let postgrestClient;
+      try {
+        postgrestClient = createWriterPostgrestClient(context, log);
+      } catch (error) {
+        throw knowledgeBaseUnavailableError(error);
+      }
+      const knowledgeBase = await getKnowledgeBaseDomains({
+        organizationId: spaceCatId,
+        brandId: brand.id,
+        postgrestClient,
+      });
+      return ok(/** @type {any} */ (knowledgeBase));
+    } catch (error) {
+      logKnowledgeBaseError(error, 'reading', brandId, spaceCatId);
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * POST /v2/orgs/:spaceCatId/brands/:brandId/knowledge-base/domains — adds one domain.
+   * Body: `{ domain }`. 201 when the row changed, 200 when the domain was already active.
+   */
+  const addKnowledgeBaseDomainForOrg = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+    try {
+      const { response, row } = await writeKnowledgeBaseDomain(context, {
+        action: 'add',
+        gate: (organization, brand) => requireOrgCapability({
+          context,
+          accessControlUtil,
+          organization,
+          capability: 'llmo/can_configure',
+          route: 'POST /v2/orgs/:spaceCatId/brands/:brandId/knowledge-base/domains',
+          brandUuid: brand.id,
+          legacy: 'llmo-admin',
+          log,
+        }),
+      });
+      if (response) {
+        return response;
+      }
+      return createResponse(row, row.changed ? 201 : 200);
+    } catch (error) {
+      logKnowledgeBaseError(error, 'adding a domain to the', brandId, spaceCatId);
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * DELETE /v2/orgs/:spaceCatId/brands/:brandId/knowledge-base/domains/:domain — removes one
+   * domain from the knowledge base. The row stays as deleted: the customer excluded the
+   * domain, so Leg B does not use it and a later fact-check run does not suggest it again.
+   */
+  const removeKnowledgeBaseDomainForOrg = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+    try {
+      const { response } = await writeKnowledgeBaseDomain(context, {
+        action: 'delete',
+        domainFromPath: true,
+        gate: (organization, brand) => requireOrgCapability({
+          context,
+          accessControlUtil,
+          organization,
+          capability: 'llmo/can_configure',
+          route: 'DELETE /v2/orgs/:spaceCatId/brands/:brandId/knowledge-base/domains/:domain',
+          brandUuid: brand.id,
+          legacy: 'llmo-admin',
+          log,
+        }),
+      });
+      if (response) {
+        return response;
+      }
+      return noContent();
+    } catch (error) {
+      logKnowledgeBaseError(error, 'removing a domain from the', brandId, spaceCatId);
       return createErrorResponse(error, reqCtxOf(context));
     }
   };
@@ -6102,6 +6327,9 @@ function BrandsController(ctx, log, env) {
     listBrandDocumentsForOrg,
     getBrandDocumentForOrg,
     putBrandDocumentForOrg,
+    getKnowledgeBaseDomainsForOrg,
+    addKnowledgeBaseDomainForOrg,
+    removeKnowledgeBaseDomainForOrg,
     setBrandSocialStatusForOrg,
     setBrandUrlStatusForOrg,
     setBrandCompetitorStatusForOrg,

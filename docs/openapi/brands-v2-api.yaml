@@ -1475,6 +1475,223 @@ v2-brand-document-for-org:
           Also returned when the capability store could not be read to authorize the write (body
           message: "Authorization service unavailable").
 
+v2-brand-knowledge-base-domains-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+        example: 'a1b2c3d4-5678-90ab-cdef-1234567890ab'
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID)
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags:
+      - brands
+      - customer-config
+    summary: List a brand's knowledge base domains (v2)
+    description: |
+      Returns the brand's Brand Claims knowledge base (LLMO-10111): the active third-party
+      domains that fact-checking (Evidence Leg B) uses. Removed domains are not listed. Each
+      domain carries the evidence URLs the last fact-check run used under it (read only).
+      `ready` is false while the brand has no domains (active or removed); until the first
+      fact-check run with evidence adds some, the list is empty and does not accept changes.
+      Domains are sorted by `domain`. The read always uses the writer, so a read right after a
+      change sees it. Behind the `abv_claims_knowledge_base` feature flag (product LLMO, per
+      organization with a brand override).
+    operationId: getKnowledgeBaseDomainsForOrg
+    security:
+      - session_token: []
+      - api_key: []
+    responses:
+      '200':
+        description: Knowledge base domains retrieved successfully
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/KnowledgeBaseDomainsResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: User does not have access to this organization or has no LLMO product access
+      '404':
+        description: |
+          Organization or brand not found, or the `abv_claims_knowledge_base` flag is off for
+          the brand (`code: knowledge_base_disabled`)
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: |
+          PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required), or no writer client
+          (`code: knowledge_base_unavailable`)
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/KnowledgeBaseError'
+  post:
+    tags:
+      - brands
+      - customer-config
+    summary: Add a domain to a brand's knowledge base (v2)
+    description: |
+      Adds one domain to the knowledge base, or restores a removed one. The API stores the host
+      name without a leading `www.` (`https://www.WHO.int/news` becomes `who.int`); subdomains
+      stay (`accessdata.fda.gov` stays as is). An entry also covers its subdomains, never its
+      parent; the most specific entry decides. A brand holds at most 100 active customer
+      domains; AI-suggested domains do not count. Adding a domain that is already active answers
+      200 and changes nothing.
+    operationId: addKnowledgeBaseDomainForOrg
+    security:
+      - session_token: []
+      - api_key: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [domain]
+            properties:
+              domain:
+                type: string
+                description: A domain or URL; the API keeps the normalized domain
+                example: who.int
+    responses:
+      '200':
+        description: The domain was already active; nothing changed
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/KnowledgeBaseDomainWriteResponse'
+      '201':
+        description: The domain was added (or restored)
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/KnowledgeBaseDomainWriteResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: |
+          User does not have access to this organization or has no LLMO product access.
+          Also returned when the caller holds neither `llmo/can_configure` on the organization nor a
+          state-layer grant of that capability on this brand (body message: "Missing required
+          capability: llmo/can_configure").
+      '404':
+        description: |
+          Organization or brand not found, or the `abv_claims_knowledge_base` flag is off for
+          the brand (`code: knowledge_base_disabled`)
+      '409':
+        description: |
+          The knowledge base is not ready (`code: knowledge_base_not_ready`)
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/KnowledgeBaseError'
+      '422':
+        description: |
+          The domain is not valid (`code: knowledge_base_domain_invalid`), or the brand already
+          holds 100 customer domains (`code: knowledge_base_domain_limit_reached`)
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/KnowledgeBaseError'
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: |
+          PostgREST unavailable, the capability store could not be read, or the knowledge base is
+          busy (`code: knowledge_base_busy`, `retryable: true`) or not deployed yet
+          (`code: knowledge_base_unavailable`, `retryable: false`).
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/KnowledgeBaseError'
+
+v2-brand-knowledge-base-domain-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+        example: 'a1b2c3d4-5678-90ab-cdef-1234567890ab'
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: domain
+      in: path
+      required: true
+      description: The domain, URL-encoded; the API normalizes it like the add body
+      schema:
+        type: string
+        example: who.int
+  delete:
+    tags:
+      - brands
+      - customer-config
+    summary: Remove a domain from a brand's knowledge base (v2)
+    description: |
+      Removes (excludes) one domain. The row stays as deleted: fact-checking does not use the
+      domain, and a later fact-check run does not suggest it or its subdomains again. An active
+      subdomain entry stays usable, because the most specific entry decides.
+    operationId: removeKnowledgeBaseDomainForOrg
+    security:
+      - session_token: []
+      - api_key: []
+    responses:
+      '204':
+        description: The domain was removed
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: |
+          User does not have access to this organization or has no LLMO product access.
+          Also returned when the caller holds neither `llmo/can_configure` on the organization nor a
+          state-layer grant of that capability on this brand (body message: "Missing required
+          capability: llmo/can_configure").
+      '404':
+        description: |
+          Organization or brand not found, or the `abv_claims_knowledge_base` flag is off for
+          the brand (`code: knowledge_base_disabled`), or the domain is not in the knowledge base
+          (`code: knowledge_base_domain_not_found`)
+      '409':
+        description: 'The knowledge base is not ready (`code: knowledge_base_not_ready`)'
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/KnowledgeBaseError'
+      '422':
+        description: 'The domain is not valid (`code: knowledge_base_domain_invalid`)'
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/KnowledgeBaseError'
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: |
+          PostgREST unavailable, the capability store could not be read, or the knowledge base is
+          busy (`code: knowledge_base_busy`, `retryable: true`) or not deployed yet
+          (`code: knowledge_base_unavailable`, `retryable: false`).
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/KnowledgeBaseError'
+
 v2-brand-for-org-activate:
   parameters:
     - name: spaceCatId

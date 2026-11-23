@@ -376,7 +376,12 @@ describe('Brands Controller', () => {
       },
       from: (table) => {
         tablesQueried.push(table);
+        const filters = {};
         const resultFor = () => {
+          // LLMO-10196: the knowledge base routes answer 404 unless their flag is on.
+          if (table === 'feature_flags' && filters.flag_name === 'abv_claims_knowledge_base') {
+            return { data: [{ brand_id: null, flag_value: true }], error: null };
+          }
           if (table === 'facs_access_mappings') {
             return mappingsError
               ? { data: null, error: { message: 'boom' } }
@@ -398,6 +403,10 @@ describe('Brands Controller', () => {
             return (...args) => {
               if (WRITE_METHODS.has(prop)) {
                 writes.push({ table, prop, args });
+              }
+              if (prop === 'eq') {
+                const [column, value] = args;
+                filters[column] = value;
               }
               return chain;
             };
@@ -464,6 +473,9 @@ describe('Brands Controller', () => {
       ['deletePromptByBrandAndId', { brandId: GATE_BRAND_UUID, promptId: 'prompt-8877' }, undefined],
       ['bulkDeletePromptsByBrand', { brandId: GATE_BRAND_UUID }, { promptIds: ['prompt-8877'] }],
       ['putBrandDocumentForOrg', { brandId: GATE_BRAND_UUID, name: 'goals' }, { content: '# Goals' }],
+      // LLMO-10196: each knowledge base write is one RPC call.
+      ['addKnowledgeBaseDomainForOrg', { brandId: GATE_BRAND_UUID }, { domain: 'who.int' }],
+      ['removeKnowledgeBaseDomainForOrg', { brandId: GATE_BRAND_UUID, domain: 'who.int' }, undefined],
     ];
     const all = [
       ...orgLevel,
@@ -6636,6 +6648,380 @@ describe('Brands Controller', () => {
       expect((await call('putBrandDocumentForOrg', { name: 'goals' }, {
         data: { content: '# Goals' },
       })).status).to.equal(500);
+    });
+  });
+  describe('knowledge base handlers (LLMO-10196)', () => {
+    const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
+    const FLAG_ON = [{ brand_id: null, flag_value: true }];
+
+    let tables;
+    let rpc;
+    let queried;
+
+    // Chainable PostgREST fake: every builder call returns the chain, awaiting it (or
+    // maybeSingle) resolves the table's canned result.
+    const fakePostgrest = () => ({
+      rpc,
+      from: (table) => {
+        queried.push(table);
+        const result = () => Promise.resolve(tables[table] ?? { data: null, error: null });
+        const chain = new Proxy({}, {
+          get(_, prop) {
+            if (prop === 'then') {
+              return (resolve, reject) => result().then(resolve, reject);
+            }
+            if (prop === 'maybeSingle' || prop === 'single') {
+              return result;
+            }
+            return () => chain;
+          },
+        });
+        return chain;
+      },
+    });
+
+    const rpcRow = (overrides = {}) => ({
+      id: 'k1',
+      domain: 'who.int',
+      source: 'customer',
+      status: 'active',
+      urls: [],
+      urls_updated_at: null,
+      reasoning: null,
+      created_at: '2026-11-19T10:00:00Z',
+      updated_at: '2026-11-19T10:00:00Z',
+      changed: true,
+      ...overrides,
+    });
+
+    const call = (handler, params = {}, extra = {}) => brandsController[handler]({
+      ...context,
+      params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID, ...params },
+      dataAccess: mockDataAccess,
+      ...extra,
+    });
+
+    beforeEach(() => {
+      queried = [];
+      rpc = sandbox.stub().resolves({ data: rpcRow(), error: null });
+      tables = {
+        brands: { data: { id: BRAND_UUID, name: 'Lovesac', status: 'active' }, error: null },
+        feature_flags: { data: FLAG_ON, error: null },
+        brand_context_knowledge_base_domains: {
+          data: [
+            rpcRow({
+              domain: 'who.int', source: 'ai_generated', urls: ['https://who.int/a'],
+            }),
+            rpcRow({ id: 'k2', domain: 'example.org' }),
+          ],
+          error: null,
+        },
+      };
+      mockDataAccess.services.postgrestClient = fakePostgrest();
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+    });
+
+    it('returns the active domains with readiness and the limit', async () => {
+      const response = await call('getKnowledgeBaseDomainsForOrg');
+
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body).to.include({ ready: true, limit: 100, customerCount: 1 });
+      expect(body).to.not.have.property('initializedAt');
+      expect(body).to.not.have.property('allow');
+      expect(body.domains.map((d) => d.domain)).to.deep.equal(['who.int', 'example.org']);
+      expect(body.domains[0].urls).to.deep.equal(['https://who.int/a']);
+      expect(body.domains[0]).to.not.have.property('list');
+    });
+
+    it('reports not ready while the brand has no rows', async () => {
+      tables.brand_context_knowledge_base_domains = { data: [], error: null };
+
+      const body = await (await call('getKnowledgeBaseDomainsForOrg')).json();
+
+      expect(body).to.deep.equal({
+        ready: false, limit: 100, customerCount: 0, domains: [],
+      });
+    });
+
+    it('reads the lists with the writer client, also without consistency=strong', async () => {
+      const writer = fakePostgrest();
+      const writerFrom = sinon.spy(writer, 'from');
+      const factory = sinon.stub().returns(writer);
+      const { default: Controller } = await esmock('../../src/controllers/brands.js', {
+        '../../src/support/data-access.js': { createWriterPostgrestClient: factory },
+      });
+      queried = [];
+
+      const response = await Controller(context, loggerStub, mockEnv)
+        .getKnowledgeBaseDomainsForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          dataAccess: mockDataAccess,
+          data: {},
+        });
+
+      expect(response.status).to.equal(200);
+      expect(factory).to.have.been.calledOnce;
+      expect(writerFrom).to.have.been.calledWith('brand_context_knowledge_base_domains');
+      expect(writerFrom).to.not.have.been.calledWith('brands');
+    });
+
+    it('returns 503 knowledge_base_unavailable when there is no writer client', async () => {
+      const factory = sinon.stub().throws(Object.assign(new Error('no writer'), { status: 503 }));
+      const { default: Controller } = await esmock('../../src/controllers/brands.js', {
+        '../../src/support/data-access.js': { createWriterPostgrestClient: factory },
+      });
+
+      const response = await Controller(context, loggerStub, mockEnv)
+        .getKnowledgeBaseDomainsForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          dataAccess: mockDataAccess,
+        });
+
+      expect(response.status).to.equal(503);
+      expect(await response.json()).to.include({ code: 'knowledge_base_unavailable', retryable: false });
+      expect(queried).to.not.include('brand_context_knowledge_base_domains');
+    });
+
+    it('returns 404 with a code when the flag is off, before reading the lists', async () => {
+      tables.feature_flags = { data: [], error: null };
+
+      for (const [handler, params, data] of [
+        ['getKnowledgeBaseDomainsForOrg', {}, undefined],
+        ['addKnowledgeBaseDomainForOrg', {}, { domain: 'who.int' }],
+        ['removeKnowledgeBaseDomainForOrg', { domain: 'who.int' }, undefined],
+      ]) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await call(handler, params, { data });
+        expect(response.status).to.equal(404);
+        // eslint-disable-next-line no-await-in-loop
+        expect(await response.json()).to.include({ code: 'knowledge_base_disabled' });
+      }
+      expect(queried).to.not.include('brand_context_knowledge_base_domains');
+      expect(rpc).to.not.have.been.called;
+    });
+
+    it('honours a brand override that turns the flag off for one brand', async () => {
+      tables.feature_flags = {
+        data: [...FLAG_ON, { brand_id: BRAND_UUID, flag_value: false }],
+        error: null,
+      };
+
+      expect((await call('getKnowledgeBaseDomainsForOrg')).status).to.equal(404);
+    });
+
+    it('returns 400 for invalid ids', async () => {
+      expect((await call('getKnowledgeBaseDomainsForOrg', { spaceCatId: 'nope' })).status).to.equal(400);
+      expect((await call('getKnowledgeBaseDomainsForOrg', { brandId: 'Lovesac' })).status).to.equal(400);
+    });
+
+    it('returns 404 when the organization does not exist', async () => {
+      mockDataAccess.Organization.findById = sinon.stub().resolves(null);
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      expect((await call('getKnowledgeBaseDomainsForOrg')).status).to.equal(404);
+    });
+
+    it('returns 404 when the brand is missing or soft-deleted', async () => {
+      // A brand of another organization is missing here: the lookup filters by organization.
+      tables.brands = { data: null, error: null };
+      expect((await call('getKnowledgeBaseDomainsForOrg')).status).to.equal(404);
+      expect(queried).to.not.include('brand_context_knowledge_base_domains');
+
+      tables.brands = { data: { id: BRAND_UUID, name: 'x (deleted)', status: 'deleted' }, error: null };
+      expect((await call('removeKnowledgeBaseDomainForOrg', { domain: 'who.int' })).status).to.equal(404);
+      expect(rpc).to.not.have.been.called;
+    });
+
+    it('returns 503 when postgrestClient is unavailable', async () => {
+      mockDataAccess.services.postgrestClient = null;
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      expect((await call('getKnowledgeBaseDomainsForOrg')).status).to.equal(503);
+    });
+
+    it('returns 403 when the user has no access to the organization', async () => {
+      sandbox.stub(AccessControlUtil.prototype, 'hasAccess').resolves(false);
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      expect((await call('getKnowledgeBaseDomainsForOrg')).status).to.equal(403);
+      expect(queried).to.not.include('brands');
+    });
+
+    it('returns 403 for an org member without LLMO product access', async () => {
+      sandbox.stub(AccessControlUtil.prototype, 'hasAdminReadAccess').returns(false);
+      sandbox.stub(AccessControlUtil.prototype, 'hasAccess').callsFake(
+        async (_org, _sub, product) => {
+          if (product === 'LLMO') {
+            throw Object.assign(new Error('no LLMO'), { name: 'UnauthorizedProductError' });
+          }
+          return true;
+        },
+      );
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      const response = await call('getKnowledgeBaseDomainsForOrg');
+
+      expect(response.status).to.equal(403);
+      expect((await response.json()).message).to.match(/LLMO product access/);
+    });
+
+    it('adds a domain: 201 when the row changed, 200 when it was already there', async () => {
+      const response = await call('addKnowledgeBaseDomainForOrg', {}, {
+        data: { domain: 'HTTPS://www.WHO.int/news' },
+      });
+
+      expect(response.status).to.equal(201);
+      expect(await response.json()).to.include({ domain: 'who.int', changed: true });
+      expect(rpc).to.have.been.calledOnceWith('wrpc_set_knowledge_base_domain', {
+        p_organization_id: ORGANIZATION_ID,
+        p_brand_id: BRAND_UUID,
+        p_domain: 'who.int',
+        p_action: 'add',
+        p_max_customer_domains: 100,
+        p_updated_by: 'system',
+      });
+
+      rpc.resolves({ data: rpcRow({ changed: false }), error: null });
+      expect((await call('addKnowledgeBaseDomainForOrg', {}, {
+        data: { domain: 'who.int' },
+      })).status).to.equal(200);
+    });
+
+    it('stamps the caller IMS user id, else the email, as the writer', async () => {
+      await call('addKnowledgeBaseDomainForOrg', {}, {
+        data: { domain: 'who.int' },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withScopes([{ name: 'admin' }])
+            .withProfile({ is_admin: true, email: 'editor@example.com' })
+            .withAuthenticated(true),
+        },
+      });
+
+      expect(rpc.firstCall.args[1].p_updated_by).to.equal('editor@example.com');
+
+      await call('addKnowledgeBaseDomainForOrg', {}, {
+        data: { domain: 'who.int' },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withScopes([{ name: 'admin' }])
+            .withProfile({ is_admin: true, user_id: 'ims-user@AdobeID', email: 'editor@example.com' })
+            .withAuthenticated(true),
+        },
+      });
+
+      expect(rpc.secondCall.args[1].p_updated_by).to.equal('ims-user@AdobeID');
+    });
+
+    it('returns 500 when the flag read fails, before reading the lists', async () => {
+      tables.feature_flags = { data: null, error: { message: 'flags down' } };
+
+      expect((await call('getKnowledgeBaseDomainsForOrg')).status).to.equal(500);
+      expect((await call('addKnowledgeBaseDomainForOrg', {}, {
+        data: { domain: 'who.int' },
+      })).status).to.equal(500);
+      expect(queried).to.not.include('brand_context_knowledge_base_domains');
+      expect(rpc).to.not.have.been.called;
+    });
+
+    it('rejects an invalid domain without calling the RPC', async () => {
+      const cases = [
+        [{}, 400, 'knowledge_base_domain_invalid'],
+        [{ domain: 'not a domain' }, 422, 'knowledge_base_domain_invalid'],
+        [{ domain: 42 }, 400, 'knowledge_base_domain_invalid'],
+      ];
+      for (const [data, status, code] of cases) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await call('addKnowledgeBaseDomainForOrg', {}, { data });
+        expect(response.status, JSON.stringify(data)).to.equal(status);
+        if (code) {
+          // eslint-disable-next-line no-await-in-loop
+          expect((await response.json()).code).to.equal(code);
+        }
+      }
+      expect(rpc).to.not.have.been.called;
+    });
+
+    it('removes a domain named in the path, decoding it, and answers 204', async () => {
+      const response = await call('removeKnowledgeBaseDomainForOrg', { domain: 'WHO%2Eint' });
+
+      expect(response.status).to.equal(204);
+      expect(rpc.firstCall.args[1]).to.include({ p_domain: 'who.int', p_action: 'delete' });
+      expect(rpc.firstCall.args[1]).to.not.have.property('p_rejected');
+    });
+
+    it('returns 400 when the path domain is not valid percent-encoding', async () => {
+      const response = await call('removeKnowledgeBaseDomainForOrg', { domain: '%E0%A4%A' });
+
+      expect(response.status).to.equal(400);
+      expect(rpc).to.not.have.been.called;
+    });
+
+    it('returns 403 and writes nothing when the capability is missing', async () => {
+      const capability = sandbox.stub(AccessControlUtil.prototype, 'hasOrgCapability')
+        .resolves({ allowed: false, reason: 'missing', capability: 'llmo/can_configure' });
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      for (const [handler, params, data] of [
+        ['addKnowledgeBaseDomainForOrg', {}, { domain: 'who.int' }],
+        // Authorization runs first: an invalid body still gets 403, not 400/422.
+        ['addKnowledgeBaseDomainForOrg', {}, { domain: 'not a domain' }],
+        ['removeKnowledgeBaseDomainForOrg', { domain: 'who.int' }, undefined],
+      ]) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await call(handler, params, { data });
+        expect(response.status).to.equal(403);
+        // eslint-disable-next-line no-await-in-loop
+        expect((await response.json()).message).to.equal('Missing required capability: llmo/can_configure');
+      }
+      expect(capability).to.have.been.calledWithMatch(
+        sinon.match.any,
+        'llmo/can_configure',
+        { brandUuid: BRAND_UUID, legacy: 'llmo-admin' },
+      );
+      expect(rpc).to.not.have.been.called;
+    });
+
+    it('maps the database errors to API errors with a code', async () => {
+      const cases = [
+        ['55000', 409, 'knowledge_base_not_ready', undefined],
+        ['54000', 422, 'knowledge_base_domain_limit_reached', undefined],
+        ['P0002', 404, 'knowledge_base_domain_not_found', undefined],
+        ['55P03', 503, 'knowledge_base_busy', true],
+        ['PGRST202', 503, 'knowledge_base_unavailable', false],
+      ];
+      for (const [dbCode, status, code, retryable] of cases) {
+        rpc.resolves({ data: null, error: { code: dbCode, message: 'db says no' } });
+        // eslint-disable-next-line no-await-in-loop
+        const response = await call('addKnowledgeBaseDomainForOrg', {}, {
+          data: { domain: 'who.int' },
+        });
+        expect(response.status, dbCode).to.equal(status);
+        // eslint-disable-next-line no-await-in-loop
+        const body = await response.json();
+        expect(body.code, dbCode).to.equal(code);
+        expect(body.retryable, dbCode).to.equal(retryable);
+      }
+      expect(loggerStub.warn).to.have.been.calledWithMatch(/^Error adding a domain to the knowledge base/);
+    });
+
+    it('returns 500 and logs an error for an unexpected failure', async () => {
+      rpc.resolves({ data: null, error: { code: 'XX000', message: 'boom' } });
+      expect((await call('addKnowledgeBaseDomainForOrg', {}, {
+        data: { domain: 'who.int' },
+      })).status).to.equal(500);
+
+      rpc.rejects(new Error('network'));
+      expect((await call('removeKnowledgeBaseDomainForOrg', { domain: 'who.int' })).status).to.equal(500);
+
+      tables.brand_context_knowledge_base_domains = { data: null, error: { message: 'read failed' } };
+      expect((await call('getKnowledgeBaseDomainsForOrg')).status).to.equal(500);
+      expect(loggerStub.error).to.have.been.calledWithMatch(/^Error reading knowledge base/);
     });
   });
 

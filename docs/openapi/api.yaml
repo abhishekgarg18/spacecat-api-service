@@ -217,6 +217,10 @@ paths:
     $ref: './brands-v2-api.yaml#/v2-brand-documents-for-org'
   /v2/orgs/{spaceCatId}/brands/{brandId}/documents/{name}:
     $ref: './brands-v2-api.yaml#/v2-brand-document-for-org'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/knowledge-base/domains:
+    $ref: './brands-v2-api.yaml#/v2-brand-knowledge-base-domains-for-org'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/knowledge-base/domains/{domain}:
+    $ref: './brands-v2-api.yaml#/v2-brand-knowledge-base-domain-for-org'
   /v2/orgs/{spaceCatId}/brands/{brandId}/activate:
     $ref: './brands-v2-api.yaml#/v2-brand-for-org-activate'
   /v2/orgs/{spaceCatId}/brands/{brandId}/status:

@@ -691,6 +691,8 @@ const routeFacsCapabilities = {
       'PUT /v2/orgs/:spaceCatId/brands/:brandId/brand-context/text': 'llmo/can_configure',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/brand-context/suggestion/dismiss': 'llmo/can_configure',
       'PUT /v2/orgs/:spaceCatId/brands/:brandId/documents/:name': 'llmo/can_configure',
+      'POST /v2/orgs/:spaceCatId/brands/:brandId/knowledge-base/domains': 'llmo/can_configure',
+      'DELETE /v2/orgs/:spaceCatId/brands/:brandId/knowledge-base/domains/:domain': 'llmo/can_configure',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId/associated-brands/status': 'llmo/can_configure',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId/competitors/status': 'llmo/can_configure',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId/socials/status': 'llmo/can_configure',
@@ -979,6 +981,7 @@ const routeFacsCapabilities = {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/brand-context/text': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/documents': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/documents/:name': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/knowledge-base/domains': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId': 'llmo/can_view',
       // ABV analytics query API (v1: fixture data).
@@ -1630,6 +1633,10 @@ const routeFacsCapabilities = {
     // gads guidance-CSV download selector (one of the four `*_ref` keys) — a
     // label naming which stored CSV to presign, not a FACS resource.
     'refKey',
+    // Knowledge base domain (LLMO-10196) - a normalized host name in the
+    // brand's fact-check domain list, not an entity. The enclosing :brandId is
+    // the FACS resource.
+    'domain',
     // Filter / pagination / format params (not entities):
     'base64PageUrl', 'base64Url', 'baseURL', 'channel', 'cursor',
     'dataSource', 'deliveryType', 'endDate', 'eventType',

@@ -10418,6 +10418,104 @@ BrandDocument:
       type: [string, 'null']
       description: IMS user ID of the last writer
 
+KnowledgeBaseDomain:
+  type: object
+  description: One domain in a brand's Brand Claims knowledge base (LLMO-10111). Fact-checking (Evidence Leg B) prefers active domains.
+  required: [id, domain, source, urls, createdAt, updatedAt]
+  properties:
+    id:
+      type: string
+      format: uuid
+    domain:
+      type: string
+      description: Domain as stored, lowercase, without scheme, `www.` or path (subdomains stay as given); fact-checking also matches its subdomains
+      example: who.int
+    source:
+      type: string
+      enum: [ai_generated, customer]
+      description: '`ai_generated`: suggested by a fact-check run. `customer`: added by a user (counts toward the limit).'
+    urls:
+      type: array
+      description: Evidence URLs the last fact-check run used under this domain (read only)
+      items:
+        type: string
+        format: uri
+    urlsUpdatedAt:
+      type: [string, 'null']
+      format: date-time
+    reasoning:
+      type: [string, 'null']
+      description: Why the fact-check run suggested the domain (AI rows only)
+    createdAt:
+      type: string
+      format: date-time
+    createdBy:
+      type: [string, 'null']
+      description: Who added the domain (an IMS user ID, or `system` for the fact-check pipeline)
+    updatedAt:
+      type: string
+      format: date-time
+    updatedBy:
+      type: [string, 'null']
+      description: Who changed the domain last (an IMS user ID, or `system` for the fact-check pipeline)
+
+KnowledgeBaseDomainsResponse:
+  type: object
+  description: A brand's active knowledge base domains.
+  required: [ready, limit, customerCount, domains]
+  properties:
+    ready:
+      type: boolean
+      description: False while the brand has no domains (active or removed); writes answer 409 until then
+    limit:
+      type: integer
+      description: Maximum number of active customer domains per brand
+      example: 100
+    customerCount:
+      type: integer
+      description: Active customer domains
+    domains:
+      type: array
+      description: Active domains, sorted by `domain`
+      items:
+        $ref: '#/KnowledgeBaseDomain'
+
+KnowledgeBaseDomainWriteResponse:
+  allOf:
+    - $ref: '#/KnowledgeBaseDomain'
+    - type: object
+      required: [status, changed]
+      properties:
+        status:
+          type: string
+          enum: [active, deleted]
+          description: '`deleted`: the customer removed (excluded) the domain'
+        changed:
+          type: boolean
+          description: False when the domain was already in the requested state
+
+KnowledgeBaseError:
+  type: object
+  description: |
+    `code` is absent on errors that are not specific to the knowledge base, such as a 503 when
+    PostgREST is not configured.
+  required: [message]
+  properties:
+    message:
+      type: string
+    code:
+      type: string
+      enum:
+        - knowledge_base_disabled
+        - knowledge_base_not_ready
+        - knowledge_base_domain_invalid
+        - knowledge_base_domain_limit_reached
+        - knowledge_base_domain_not_found
+        - knowledge_base_busy
+        - knowledge_base_unavailable
+    retryable:
+      type: boolean
+
 V2BrandProfileListInput:
   description: A list of strings, or the `{ value, source }` object a GET returns; `null` or `[]` clears it.
   oneOf:

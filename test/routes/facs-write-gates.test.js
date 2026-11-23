@@ -252,6 +252,13 @@ describe('org-scoped write routes enforce a capability (LLMO-8808)', () => {
     ]);
   });
 
+  it('covers the knowledge base routes (LLMO-10196)', () => {
+    expect(result.gated).to.include.members([
+      'POST /v2/orgs/:spaceCatId/brands/:brandId/knowledge-base/domains',
+      'DELETE /v2/orgs/:spaceCatId/brands/:brandId/knowledge-base/domains/:domain',
+    ]);
+  });
+
   // `requireLlmoWrite: true` is a gate only because serenity's `authorize()` turns it into
   // `requireOrgCapability(llmo/can_configure)`. Elsewhere it would be an unchecked option.
   it('accepts requireLlmoWrite only where authorize() maps it to llmo/can_configure', () => {
