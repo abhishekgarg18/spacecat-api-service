@@ -88,6 +88,7 @@ function makeOrg(overrides = {}) {
   return {
     getId: () => ORG_ID,
     getImsOrgId: () => 'test-ims-org-id',
+    getConfig: () => ({ getDefaults: () => undefined }),
     ...overrides,
   };
 }
@@ -982,6 +983,165 @@ describe('TaskManagementController', () => {
       const { createTicket } = Ctrl(ctx);
       await createTicket(makeReqCtx());
       expect(capturedConnObj.instanceUrl).to.equal('https://mysiteurl.atlassian.net');
+    });
+
+    describe('org config customFields', () => {
+      const DESCRIPTION = 'Update the component markup to provide an accessible label.';
+      const orgWithCustomFields = (customFields) => makeOrg({
+        getConfig: () => ({
+          getDefaults: () => ({ ASO: { taskManagement: { customFields } } }),
+        }),
+      });
+      let logWarnStub;
+      const send = async (org, dataOverrides = {}) => {
+        const createTicketStub = sinon.stub().resolves({
+          ticketId: 'P-1', ticketKey: 'P-1', ticketUrl: 'https://x.net/P-1', ticketStatus: 'To Do',
+        });
+        ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: createTicketStub });
+        const ctx = makeContext({
+          dataAccess: {
+            Organization: { findById: sinon.stub().resolves(org) },
+            TaskManagementConnection: { findById: sinon.stub().resolves(makeConnection()) },
+            Suggestion: { findById: sinon.stub().resolves(makeSuggestion()) },
+            Ticket: { create: sinon.stub().resolves(makeTicket()) },
+            TicketSuggestion: { create: sinon.stub().resolves() },
+          },
+        });
+        logWarnStub = ctx.log.warn;
+        const { createTicket } = TaskManagementController(ctx);
+        const res = await createTicket(makeReqCtx({
+          data: {
+            summary: 'Fix bug',
+            description: DESCRIPTION,
+            projectKey: 'ASO',
+            connectionId: CONN_ID,
+            suggestionIds: [SUGGESTION_ID],
+            ...dataOverrides,
+          },
+        }));
+        return { res, stub: createTicketStub, args: createTicketStub.firstCall?.args[0] };
+      };
+
+      it('copies description into the configured custom field (single ticket)', async () => {
+        const { res, args } = await send(orgWithCustomFields([
+          { fieldId: 'customfield_10099', label: 'Web Story', source: 'description' },
+        ]));
+        expect(res.status).to.equal(201);
+        expect(args.customFields).to.deep.equal({ customfield_10099: DESCRIPTION });
+        expect(args.description).to.equal('');
+      });
+
+      it('copies description into the configured custom field (grouped mode)', async () => {
+        const { res, args } = await send(
+          orgWithCustomFields([{ fieldId: 'customfield_10099', source: 'description' }]),
+          { mode: 'grouped' },
+        );
+        expect(res.status).to.equal(201);
+        expect(args.customFields).to.deep.equal({ customfield_10099: DESCRIPTION });
+        expect(args.description).to.equal('');
+      });
+
+      it('copies description into the configured custom field (individual batch, >1 suggestion)', async () => {
+        const { res, stub } = await send(
+          orgWithCustomFields([{ fieldId: 'customfield_10099', source: 'description' }]),
+          { suggestionIds: [SUGGESTION_ID, 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee'] },
+        );
+        expect(res.status).to.equal(207);
+        expect(stub.callCount).to.equal(2);
+        stub.getCalls().forEach((call) => {
+          expect(call.args[0].customFields).to.deep.equal({ customfield_10099: DESCRIPTION });
+          expect(call.args[0].description).to.equal('');
+        });
+      });
+
+      it('sends no customFields when the org has no mapping (unchanged behavior)', async () => {
+        const { args } = await send(makeOrg());
+        expect(args).to.not.have.property('customFields');
+        expect(args.description).to.equal(DESCRIPTION);
+      });
+
+      it('sends no customFields when customFields is not an array', async () => {
+        const { args } = await send(orgWithCustomFields({ customfield_10099: 'description' }));
+        expect(args).to.not.have.property('customFields');
+      });
+
+      it('skips and warns on an unknown source', async () => {
+        const { args } = await send(orgWithCustomFields([
+          { fieldId: 'customfield_10099', source: 'summary' },
+          null,
+        ]));
+        expect(args).to.not.have.property('customFields');
+        expect(args.description).to.equal(DESCRIPTION);
+        expect(logWarnStub).to.have.been.calledTwice;
+      });
+
+      ['description', 'customfield_', 'customfield_abc', 'customfield_10099extra'].forEach((badId) => {
+        it(`skips and warns on invalid field id "${badId}"`, async () => {
+          const { args } = await send(orgWithCustomFields([{ fieldId: badId, source: 'description' }]));
+          expect(args).to.not.have.property('customFields');
+          expect(logWarnStub).to.have.been.calledOnce;
+        });
+      });
+
+      it('skips silently when the source value is empty', async () => {
+        const { args } = await send(
+          orgWithCustomFields([{ fieldId: 'customfield_10099', source: 'description' }]),
+          { description: '' },
+        );
+        expect(args).to.not.have.property('customFields');
+        expect(logWarnStub).to.not.have.been.called;
+      });
+
+      it('omits the standard description when a mapping carries it', async () => {
+        const { args } = await send(orgWithCustomFields([
+          { fieldId: 'customfield_10099', source: 'description' },
+        ]));
+        expect(args.description).to.equal('');
+      });
+
+      it('skips silently when the description is whitespace-only', async () => {
+        const { args } = await send(
+          orgWithCustomFields([{ fieldId: 'customfield_10099', source: 'description' }]),
+          { description: '   ' },
+        );
+        expect(args).to.not.have.property('customFields');
+        expect(args.description).to.equal('   ');
+        expect(logWarnStub).to.not.have.been.called;
+      });
+
+      it('maps one description into several configured fields', async () => {
+        const { args } = await send(orgWithCustomFields([
+          { fieldId: 'customfield_10099', source: 'description' },
+          { fieldId: 'customfield_10101', source: 'description' },
+        ]));
+        expect(args.customFields).to.deep.equal({
+          customfield_10099: DESCRIPTION,
+          customfield_10101: DESCRIPTION,
+        });
+      });
+
+      it('last entry wins when a fieldId is configured twice', async () => {
+        const { args } = await send(orgWithCustomFields([
+          { fieldId: 'customfield_10099', source: 'description' },
+          { fieldId: 'customfield_10099', source: 'description' },
+        ]));
+        expect(args.customFields).to.deep.equal({ customfield_10099: DESCRIPTION });
+      });
+
+      it('warning carries organizationId, source and fieldId only', async () => {
+        await send(orgWithCustomFields([{ fieldId: 'bad', source: 'description', label: 'x' }]));
+        const [fields] = logWarnStub.firstCall.args;
+        expect(fields).to.have.keys('organizationId', 'source', 'fieldId');
+        expect(fields.fieldId).to.equal('bad');
+      });
+
+      it('maps only configured fields and ignores a client-supplied customFields body', async () => {
+        const { args } = await send(
+          orgWithCustomFields([{ fieldId: 'customfield_10099', source: 'description' }]),
+          { customFields: { customfield_10100: 'injected' } },
+        );
+        expect(args.customFields).to.deep.equal({ customfield_10099: DESCRIPTION });
+      });
     });
 
     it('passes priority, dueDate, components, and parent through to ticketClient.createTicket', async () => {

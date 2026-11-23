@@ -45,6 +45,12 @@ const STATUS_MULTI_STATUS = 207;
 
 const SUPPORTED_PROVIDERS = new Set(['jira_cloud']);
 
+// Org config customFields entries (defaults.ASO.taskManagement.customFields) move one request
+// field into a Jira custom field (the standard Jira field is then omitted so it is not duplicated).
+// Only `description` is supported for now.
+const CUSTOM_FIELD_SOURCES = ['description'];
+const CUSTOM_FIELD_ID_REGEX = /^customfield_\d+$/;
+
 // Ticket creation modes.
 // 'individual': one ticket per suggestion (N→N). N>1 returns 207 Multi-Status.
 // 'grouped': all suggestions into a single ticket (M→1). Returns 201.
@@ -176,6 +182,42 @@ function TaskManagementController(context) {
       return { denied: forbidden('Forbidden') };
     }
     return { org };
+  }
+
+  /**
+   * Resolves the org's configured custom-field mappings
+   * (config.defaults.ASO.taskManagement.customFields) into { fieldId: text } for the ticket client.
+   * Mapping comes from org config only — never from the request — so a caller cannot write to
+   * arbitrary Jira fields. Malformed entries (unknown source, invalid field id) are skipped with a
+   * warning; an entry whose source value is empty is skipped silently. A well-formed id that the
+   * target Jira project/issue type cannot accept is still rejected by Jira.
+   * Returns { fields, sources } (sources = request fields consumed, so the caller can omit the
+   * standard Jira field they replace), or undefined when nothing applies so callers send exactly
+   * what they sent before.
+   */
+  function resolveCustomFields(org, data) {
+    const entries = org.getConfig()?.getDefaults()?.ASO?.taskManagement?.customFields;
+    if (!Array.isArray(entries)) {
+      return undefined;
+    }
+    const fields = {};
+    const sources = new Set();
+    entries.forEach((entry) => {
+      const wellFormed = CUSTOM_FIELD_SOURCES.includes(entry?.source)
+        && CUSTOM_FIELD_ID_REGEX.test(entry?.fieldId);
+      if (!wellFormed) {
+        // Bounded: log only the two keys, never the raw config entry.
+        log.warn({
+          organizationId: org.getId?.(),
+          source: String(entry?.source).slice(0, 50),
+          fieldId: String(entry?.fieldId).slice(0, 50),
+        }, 'Skipping invalid task-management customFields entry');
+      } else if (hasText(data[entry.source]?.trim?.())) {
+        fields[entry.fieldId] = data[entry.source];
+        sources.add(entry.source);
+      }
+    });
+    return sources.size > 0 ? { fields, sources } : undefined;
   }
 
   /**
@@ -506,7 +548,7 @@ function TaskManagementController(context) {
       return badRequest(`Unsupported provider. Supported: ${[...SUPPORTED_PROVIDERS].join(', ')}`);
     }
 
-    const { denied } = await loadOrgWithAccess(organizationId);
+    const { denied, org } = await loadOrgWithAccess(organizationId);
     if (denied) {
       return denied;
     }
@@ -747,6 +789,12 @@ function TaskManagementController(context) {
 
     // --- Create the ticket via the provider client ----------------------------
 
+    // Resolved once per request, deliberately above the batch/grouped/single split (one evaluation,
+    // one warning); do not move it into the per-suggestion loop.
+    const resolvedCustomFields = resolveCustomFields(org, data);
+    const customFields = resolvedCustomFields?.fields;
+    // Omit the standard description only when a mapping actually carries it.
+    const description = resolvedCustomFields?.sources.has('description') ? '' : (data.description ?? '');
     const ticketClient = buildTicketClient(connection);
 
     // ─── Individual batch path: N suggestionIds → N Jira tickets ─────────────
@@ -780,13 +828,14 @@ function TaskManagementController(context) {
             batchTicketResult = await ticketClient.createTicket({
               projectKey: data.projectKey,
               summary: data.summary,
-              description: data.description ?? '',
+              description,
               labels: data.labels ?? [],
               issueType: data.issueType ?? 'Task',
               priority: data.priority,
               dueDate: data.dueDate,
               components: data.components,
               parent: data.parent,
+              ...(customFields && { customFields }),
             });
           } catch (err) {
             batchTicketErr = err;
@@ -815,7 +864,7 @@ function TaskManagementController(context) {
               }
               break;
             } else {
-              log.error({ suggId, err: batchTicketErr }, 'Failed to create ticket in batch');
+              log.error({ suggId, err: batchTicketErr, customFieldIds: customFields && Object.keys(customFields) }, 'Failed to create ticket in batch');
               results.push({ suggestionId: suggId, status: STATUS_INTERNAL_SERVER_ERROR, error: 'Failed to create ticket' });
             }
           } else {
@@ -911,13 +960,14 @@ function TaskManagementController(context) {
         groupedTicketResult = await ticketClient.createTicket({
           projectKey: data.projectKey,
           summary: data.summary,
-          description: data.description ?? '',
+          description,
           labels: data.labels ?? [],
           issueType: data.issueType ?? 'Task',
           priority: data.priority,
           dueDate: data.dueDate,
           components: data.components,
           parent: data.parent,
+          ...(customFields && { customFields }),
         });
       } catch (err) {
         const { isGrantRevoked, isTokenExpired } = classifyProviderError(err);
@@ -939,7 +989,9 @@ function TaskManagementController(context) {
           log.warn({ saveErr }, 'Failed to persist errorMessage on connection');
         });
 
-        log.error({ organizationId, provider, err }, 'Failed to create grouped ticket');
+        log.error({
+          organizationId, provider, err, customFieldIds: customFields && Object.keys(customFields),
+        }, 'Failed to create grouped ticket');
         const body = { message: 'Failed to create ticket' };
         await markIdempotencyFailed();
         return internalServerError(body.message ?? 'Internal error');
@@ -1050,13 +1102,14 @@ function TaskManagementController(context) {
       ticketResult = await ticketClient.createTicket({
         projectKey: data.projectKey,
         summary: data.summary,
-        description: data.description ?? '',
+        description,
         labels: data.labels ?? [],
         issueType: data.issueType ?? 'Task',
         priority: data.priority,
         dueDate: data.dueDate,
         components: data.components,
         parent: data.parent,
+        ...(customFields && { customFields }),
       });
     } catch (err) {
       const { isGrantRevoked, isTokenExpired } = classifyProviderError(err);
@@ -1079,7 +1132,9 @@ function TaskManagementController(context) {
         log.warn({ saveErr }, 'Failed to persist errorMessage on connection');
       });
 
-      log.error({ organizationId, provider, err }, 'Failed to create ticket');
+      log.error({
+        organizationId, provider, err, customFieldIds: customFields && Object.keys(customFields),
+      }, 'Failed to create ticket');
       const body = { message: 'Failed to create ticket' };
       await markIdempotencyFailed();
       return internalServerError(body.message ?? 'Internal error');
