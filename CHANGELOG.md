@@ -1,3 +1,10 @@
+# [1.997.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.996.0...v1.997.0) (2026-11-23)
+
+
+### Features
+
+* **prompts:** add brand-isolated reconciliation canaries ([#617](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/617)) ([ccda201](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ccda2014ee4631981b8031df32f93fafad5e0ed5)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.996.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.995.0...v1.996.0) (2026-11-23)
 
 
