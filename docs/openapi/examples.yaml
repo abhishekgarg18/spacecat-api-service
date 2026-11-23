@@ -4646,6 +4646,38 @@ SerenityCreateProjectRequestInWorkspace:
     siteId: 8a1b2c3d-4e5f-4a6b-9c7d-0e1f2a3b4c5d
     brandNames: [Acme]
 
+SerenityCreateProjectRequestSubnational:
+  summary: Create a sub-national project (Iowa) by geo target ID (FT_LLMO-7548 on)
+  value:
+    operationId: 9d1e2f3a-4b5c-4d6e-8f7a-8b9c0d1e2f3a
+    geoTargetId: 21145
+    languageCode: en
+    siteId: 8a1b2c3d-4e5f-4a6b-9c7d-0e1f2a3b4c5d
+    brandNames: [Acme]
+
+SerenityLocationListIowa:
+  summary: Locations for "Iowa"
+  value:
+    items:
+      - id: 21145
+        name: Iowa, United States
+        type: state
+        countryCode: US
+      - id: 1015640
+        name: Ames, Iowa, United States
+        type: city
+        countryCode: US
+      - id: 9018253
+        name: 51111, Iowa, United States
+        type: postal code
+        countryCode: US
+
+SerenityErrorUnknownLocation:
+  summary: The geoTargetId is not a location of the Semrush location search
+  value:
+    error: unknownLocation
+    message: Unknown location '21999'
+
 SerenityErrorWorkspaceIdRequired:
   summary: First project of a brand on serenity_v2 without workspaceId
   value:

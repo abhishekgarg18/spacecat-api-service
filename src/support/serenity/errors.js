@@ -247,6 +247,9 @@ export const ERROR_CODES = Object.freeze({
   // A Semrush project was created but its ABV mapping (Site, workspace) could not be recorded:
   // retrying the create would make a second project, so the caller must not retry.
   PROJECT_MAPPING_RECONCILIATION_REQUIRED: 'projectMappingReconciliationRequired',
+  // The project a previous create attempt recorded no longer exists in Semrush (retryable 503).
+  // The project create releases its receipt on it instead of holding it for a resume.
+  RECORDED_PROJECT_GONE: 'recordedProjectGone',
   INVALID_TAG_FILTER: 'invalidTagFilter',
   TAG_FILTER_TOO_LARGE: 'tagFilterTooLarge',
   TAG_LIMIT_EXCEEDED: 'tagLimitExceeded',

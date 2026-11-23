@@ -195,6 +195,7 @@ describe('SerenityController', () => {
   const handlerNames = [
     'listGlobalModelCatalog',
     'listLanguageCatalog',
+    'searchLocations',
     'getOrgPromptUsage',
     'handleListMarketsSubworkspace',
     'handleGetMarketSubworkspace',
@@ -255,6 +256,7 @@ describe('SerenityController', () => {
   let recordPromptDeletionsStub;
   let countLivePromptsStub;
   let readFeatureFlagStub;
+  let isSubnationalMarketsEnabledStub;
   let SerenityController;
 
   // esmock captures module exports when it loads the controller. These stable,
@@ -423,6 +425,12 @@ describe('SerenityController', () => {
     '../../src/support/feature-flags-storage.js': {
       readFeatureFlag: callCurrent(() => readFeatureFlagStub),
     },
+    '../../src/support/serenity/location-search.js': {
+      searchLocations: handlerDelegates.searchLocations,
+    },
+    '../../src/support/serenity/subnational-markets-flag.js': {
+      isSubnationalMarketsEnabled: callCurrent(() => isSubnationalMarketsEnabledStub),
+    },
     '../../src/support/serenity/handlers/classify-prompts-job.js': {
       CLASSIFY_PROMPTS_JOB_TYPE: 'serenity-classify-prompts',
     },
@@ -532,6 +540,7 @@ describe('SerenityController', () => {
     recordPromptDeletionsStub = sinon.stub().resolves(null);
     countLivePromptsStub = sinon.stub().resolves(null);
     readFeatureFlagStub = sinon.stub().resolves(true);
+    isSubnationalMarketsEnabledStub = sinon.stub().resolves(true);
   });
 
   afterEach(() => sinon.restore());
@@ -3063,6 +3072,88 @@ describe('SerenityController', () => {
       const response = await controller.listOrgLanguages(fakeContext());
       expect(response.status).to.equal(403);
       expect(handlers.listLanguageCatalog).to.not.have.been.called;
+    });
+
+    describe('searchOrgLocations (sub-national markets, LLMO-10151)', () => {
+      const IOWA = {
+        id: 21145, name: 'Iowa, United States', type: 'state', countryCode: 'US',
+      };
+      const withQuery = (ctx, query) => Object.assign(ctx, {
+        request: { url: `https://api.example.com/v2/orgs/${ORG}/serenity/locations${query}` },
+      });
+      const search = async (query, ctx = fakeContext()) => SerenityController(
+        { env: {} },
+        fakeLog(),
+        {},
+      ).searchOrgLocations(withQuery(ctx, query));
+
+      it('answers the Semrush locations that can be created, for the trimmed text', async () => {
+        handlers.searchLocations.resolves([
+          IOWA,
+          { ...IOWA, id: null, name: 'No ID' },
+          { ...IOWA, id: 1, countryCode: null },
+        ]);
+        const ctx = fakeContext();
+        const response = await search('?q=%20Iowa%20', ctx);
+        expect(response.status).to.equal(200);
+        expect(await readBody(response)).to.deep.equal({ items: [IOWA] });
+        expect(handlers.searchLocations).to.have.been.calledOnceWith(sinon.match.any, 'Iowa');
+        expect(isSubnationalMarketsEnabledStub).to.have.been.calledOnceWith(
+          sinon.match({ env: ctx.env }),
+          { organizationId: ORG, imsOrgId: undefined },
+        );
+      });
+
+      it('answers 404 while FT_LLMO-7548 is off for the organization', async () => {
+        isSubnationalMarketsEnabledStub.resolves(false);
+        expect((await search('?q=Iowa')).status).to.equal(404);
+        expect(handlers.searchLocations).not.to.have.been.called;
+      });
+
+      it('answers 400 for a missing text, or one shorter than 2 or longer than 100 characters', async () => {
+        for (const query of ['', '?q=', '?q=%20I%20', `?q=${'a'.repeat(101)}`]) {
+          // eslint-disable-next-line no-await-in-loop
+          expect((await search(query)).status).to.equal(400);
+        }
+        expect(handlers.searchLocations).not.to.have.been.called;
+      });
+
+      it('accepts a text of exactly 2 and exactly 100 characters', async () => {
+        handlers.searchLocations.resolves([]);
+        for (const text of ['Io', 'a'.repeat(100)]) {
+          // eslint-disable-next-line no-await-in-loop
+          expect((await search(`?q=${text}`)).status).to.equal(200);
+        }
+        expect(handlers.searchLocations.args.map(([, q]) => q.length)).to.deep.equal([2, 100]);
+      });
+
+      it('checks the organization and access as the language catalog does', async () => {
+        expect((await search('?q=Iowa', fakeContext({ params: { spaceCatId: 'nope' } }))).status).to.equal(400);
+        let ctx = fakeContext();
+        ctx.dataAccess.Organization = undefined;
+        expect((await search('?q=Iowa', ctx)).status).to.equal(500);
+        ctx = fakeContext();
+        ctx.dataAccess.Organization.findById = sinon.stub().resolves(null);
+        expect((await search('?q=Iowa', ctx)).status).to.equal(404);
+        accessControlHasAccessStub.resolves(false);
+        expect((await search('?q=Iowa')).status).to.equal(403);
+        expect(isSubnationalMarketsEnabledStub).not.to.have.been.called;
+        expect(handlers.searchLocations).not.to.have.been.called;
+      });
+
+      it('answers 502 when the Semrush location search fails', async () => {
+        handlers.searchLocations.rejects(new MockTransportError(503, 'Semrush down'));
+        expect((await search('?q=Iowa')).status).to.equal(502);
+      });
+
+      it('answers 401 without a token, and for a JWT caller without x-promise-token, before any lookup', async () => {
+        expect((await search('?q=Iowa', fakeContext({ bearer: null }))).status).to.equal(401);
+        const jwt = await search('?q=Iowa', fakeContext({ authType: 'jwt' }));
+        expect(jwt.status).to.equal(401);
+        expect((await readBody(jwt)).error).to.equal('promiseTokenRequired');
+        expect(isSubnationalMarketsEnabledStub).not.to.have.been.called;
+        expect(handlers.searchLocations).not.to.have.been.called;
+      });
     });
 
     it('listOrgModels 500s when Organization data-access is unavailable', async () => {

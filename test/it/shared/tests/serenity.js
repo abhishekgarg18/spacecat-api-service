@@ -218,6 +218,30 @@ export default function serenityTests(
       expect(res.body.items).to.be.an('array').that.is.not.empty;
     });
 
+    // Sub-national markets (LLMO-10151): LaunchDarkly is not configured here, so FT_LLMO-7548
+    // reads as off. Both answers prove the route → controller wiring without a Semrush call: the
+    // 404 carries the controller's message, not the router's "no such route".
+    it('GET /serenity/locations answers 404 while FT_LLMO-7548 is off', async () => {
+      const res = await getHttpClient().admin.get(`/v2/orgs/${ORG_1_ID}/serenity/locations?q=Iowa`);
+      expect(res.status).to.equal(404);
+      expect(res.body.message).to.equal('Not found');
+    });
+
+    it('POST /serenity/projects refuses geoTargetId with 400 while FT_LLMO-7548 is off', async () => {
+      const res = await getHttpClient().admin.post(
+        `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity/projects`,
+        {
+          operationId: '0c000000-0000-4000-8000-0000000a0151',
+          geoTargetId: 21145,
+          languageCode: 'en',
+          brandNames: ['Brand'],
+          siteId: SITE_1_ID,
+        },
+      );
+      expect(res.status).to.equal(400);
+      expect(res.body.fieldErrors).to.have.property('geoTargetId');
+    });
+
     // Org-level prompt total: lists every active, serenity-enabled brand's markets on
     // the mock and sums library size. Seeded market counts vary by suite order, so
     // assert the contract (total = sum of counted brands), not a fixed number.

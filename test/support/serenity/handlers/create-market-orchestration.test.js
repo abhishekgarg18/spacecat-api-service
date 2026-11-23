@@ -103,4 +103,56 @@ describe('runCreateMarket — project-created hook (WP 1, LLMO-9084)', () => {
     // The workspace model is still the org's (non-v2 here), not forced by the row option.
     expect(workspaceArg).to.equal(null);
   });
+
+  it('forwards a sub-national location and starts no prompt generation for it (LLMO-10209)', async () => {
+    const IOWA = {
+      geoTargetId: 21145, locationName: 'Iowa, United States', countryCode: 'US', type: 'region',
+    };
+    deps.isAsyncPromptGenEnabled.returns(true);
+    deps.handleCreateMarketSubworkspace.resolves({
+      status: 201, body: { projectId: 'p1', geoTargetId: 21145, languageCode: 'en' },
+    });
+    deps.maybeEnqueueMarketGeneration.resolves({ jobId: 'j1', status: 'provisioning' });
+    const create = (subnationalLocation) => runCreateMarket({
+      ctx: {
+        data: { languageCode: 'en', brandDomain: 'example.com', generatePrompts: true },
+        params: { spaceCatId: 'org-1' },
+        env: {},
+        dataAccess: {
+          services: { postgrestClient: {} },
+          BrandSemrushProject: {},
+          Brand: {},
+          Organization: { findById: sandbox.stub().resolves({ getImsOrgId: () => 'ims' }) },
+        },
+      },
+      auth: { brandUuid: BRAND, workspaceId: 'ws-1', parentWorkspaceId: 'parent' },
+      transport: {},
+      writeDeadline: 0,
+      log: { warn: sandbox.stub() },
+      deps,
+      ...(subnationalLocation ? { subnationalLocation } : {}),
+    });
+
+    const result = await create(IOWA);
+    const options = deps.handleCreateMarketSubworkspace.firstCall.args[7];
+    expect(options.subnationalLocation).to.equal(IOWA);
+    expect(options.generateTopics).to.equal(false);
+    expect(deps.maybeEnqueueMarketGeneration).not.to.have.been.called;
+    expect(result.body).not.to.have.property('promptGeneration');
+
+    // A country market of the same request still generates.
+    await create(null);
+    expect(deps.handleCreateMarketSubworkspace.secondCall.args[7])
+      .not.to.have.property('subnationalLocation');
+    expect(deps.maybeEnqueueMarketGeneration).to.have.been.calledOnce;
+  });
+
+  it('forwards the recorded project of a held sub-national create only when given (LLMO-10151)', async () => {
+    await run(undefined, {}, { resumeProjectId: 'recorded' });
+    expect(deps.handleCreateMarketSubworkspace.firstCall.args[7].resumeProjectId)
+      .to.equal('recorded');
+    await run(undefined);
+    expect(deps.handleCreateMarketSubworkspace.secondCall.args[7])
+      .to.not.have.property('resumeProjectId');
+  });
 });

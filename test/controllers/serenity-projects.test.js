@@ -135,6 +135,9 @@ describe('SerenityController — project routes (WP 1)', function suite() {
       '../../src/support/serenity/rest-transport.js': {
         createSerenityTransport: current('createSerenityTransport'),
       },
+      '../../src/support/serenity/subnational-markets-flag.js': {
+        isSubnationalMarketsEnabled: current('isSubnationalMarketsEnabled'),
+      },
       '../../src/support/serenity/project-workspace.js': {
         validateProjectWorkspace: current('validateProjectWorkspace'),
         scopeBrandProjectTransport: current('scopeBrandProjectTransport'),
@@ -205,6 +208,7 @@ describe('SerenityController — project routes (WP 1)', function suite() {
         updateProject: sandbox.stub().resolves({}),
       },
       createSerenityTransport: sandbox.stub().callsFake(() => stubs.transport),
+      isSubnationalMarketsEnabled: sandbox.stub().resolves(false),
       validateProjectWorkspace: sandbox.stub().resolves(),
       scopeBrandProjectTransport: sandbox.stub().callsFake(async (_c, _b, _w, t) => t),
       runCreateMarket: sandbox.stub().resolves({
@@ -1277,6 +1281,406 @@ describe('SerenityController — project routes (WP 1)', function suite() {
       const context = v2ctx(createBody({ workspaceId: TEAM_WS }));
       expect((await controllerFor(context).createProject(context)).status).to.equal(503);
       expect(stubs.runCreateMarket).to.not.have.been.called;
+    });
+  });
+
+  describe('E3 POST /projects by geoTargetId (sub-national markets, LLMO-10151)', () => {
+    const IOWA = {
+      id: 21145, name: 'Iowa, United States', type: 'region', country_code: 'us',
+    };
+    const UNITED_STATES = {
+      id: 2840, name: 'United States', type: 'country', country_code: 'us',
+    };
+    const locationsAnswer = (...locations) => ({
+      status: 'SUCCESS', action: 'get_locations', result: { locations },
+    });
+    const geoBody = (overrides = {}) => ({
+      operationId: OPERATION,
+      geoTargetId: 21145,
+      languageCode: 'en',
+      brandNames: ['Acme'],
+      siteId: SITE,
+      generatePrompts: true,
+      ...overrides,
+    });
+    const iowaProject = () => semrushProject({
+      name: 'US-Iowa-en',
+      settings: {
+        ai: {
+          location: { id: 21145, name: 'Iowa, United States' },
+          country: { code: 'us' },
+          language: { name: 'en' },
+          primary_url: 'example.com',
+        },
+      },
+    });
+
+    function queueCreateRows({ shared = false } = {}) {
+      tables.brand_to_semrush_projects.push(
+        { data: shared ? [{ brand_id: OTHER_BRAND }] : [], error: null },
+        { data: [projectRow({ site_id: null, semrush_location_id: 21145 })], error: null },
+        { data: [projectRow({ semrush_location_id: 21145 })], error: null },
+      );
+    }
+
+    beforeEach(() => {
+      stubs.isSubnationalMarketsEnabled.resolves(true);
+      stubs.transport.searchLocations = sandbox.stub().resolves(locationsAnswer(IOWA, UNITED_STATES));
+    });
+
+    it('answers 400 while FT_LLMO-7548 is off, evaluated for the path organization, and calls no Semrush', async () => {
+      stubs.isSubnationalMarketsEnabled.resolves(false);
+      const context = ctx({ data: geoBody() });
+      const response = await controllerFor(context).createProject(context);
+      expect(response.status).to.equal(400);
+      expect((await body(response)).fieldErrors).to.have.property('geoTargetId');
+      const [flagContext, organization] = stubs.isSubnationalMarketsEnabled.firstCall.args;
+      expect(organization).to.deep.equal({ organizationId: ORG, imsOrgId: IMS_ORG });
+      expect(flagContext.env).to.equal(context.env);
+      expect(stubs.transport.searchLocations).not.to.have.been.called;
+      expect(stubs.runCreateMarket).not.to.have.been.called;
+    });
+
+    it('answers 400 for a body with both market and geoTargetId, or a geoTargetId that is not a positive integer', async () => {
+      for (const data of [
+        geoBody({ market: 'US' }), geoBody({ geoTargetId: '21145' }), geoBody({ geoTargetId: 0 }),
+        geoBody({ geoTargetId: 2 ** 53 }),
+      ]) {
+        const context = ctx({ data });
+        // eslint-disable-next-line no-await-in-loop
+        const response = await controllerFor(context).createProject(context);
+        expect(response.status).to.equal(400);
+        // eslint-disable-next-line no-await-in-loop
+        expect((await body(response)).fieldErrors).to.have.property('geoTargetId');
+      }
+      expect(stubs.transport.searchLocations).not.to.have.been.called;
+      expect(stubs.runCreateMarket).not.to.have.been.called;
+    });
+
+    it('answers 400 unknownLocation for an ID Semrush does not know, logged, and creates nothing', async () => {
+      stubs.transport.searchLocations.rejects(new SerenityTransportError(400, 'Bad Request'));
+      const context = ctx({ data: geoBody({ geoTargetId: 21999 }) });
+      context.log = {
+        info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
+      };
+      const response = await controllerFor(context).createProject(context);
+      expect(response.status).to.equal(400);
+      expect((await body(response)).error).to.equal('unknownLocation');
+      expect(context.log.warn).to.have.been.calledWithMatch('Semrush refused the location ID', { id: 21999 });
+      expect(stubs.transport.searchLocations).to.have.been.calledOnceWithExactly({ id: 21999 });
+      expect(stubs.runCreateMarket).not.to.have.been.called;
+    });
+
+    it('answers 502 when the Semrush location search fails, and creates nothing', async () => {
+      stubs.transport.searchLocations.rejects(new SerenityTransportError(503, 'Semrush down'));
+      const context = ctx({ data: geoBody() });
+      const response = await controllerFor(context).createProject(context);
+      expect(response.status).to.equal(502);
+      expect(stubs.runCreateMarket).not.to.have.been.called;
+    });
+
+    it('creates a sub-national project named by D11, answers its live geography, and no promptGeneration when the orchestration starts none', async () => {
+      queueCreateRows();
+      stubs.transport.listProjects.resolves({ items: [iowaProject()], total: 1 });
+      // The orchestration starts no generation for a sub-national location
+      // (create-market-orchestration.test.js); the controller adds none of its own.
+      stubs.runCreateMarket.resolves({
+        status: 201,
+        body: {
+          brandId: BRAND,
+          geoTargetId: 21145,
+          languageCode: 'en',
+          workspaceId: WORKSPACE,
+          projectId: PROJECT,
+          published: false,
+          publishPending: true,
+        },
+      });
+      const context = ctx({ data: geoBody() });
+      const response = await controllerFor(context).createProject(context);
+      expect(response.status).to.equal(201);
+      const [{ ctx: createCtx, subnationalLocation }] = stubs.runCreateMarket.firstCall.args;
+      expect(createCtx.data).to.deep.equal({
+        languageCode: 'en', brandNames: ['Acme'], siteId: SITE, generatePrompts: true, name: 'US-Iowa-en',
+      });
+      expect(subnationalLocation).to.deep.equal({
+        geoTargetId: 21145, locationName: 'Iowa, United States', countryCode: 'US', type: 'region',
+      });
+      const created = await body(response);
+      expect(created).to.not.have.property('promptGeneration');
+      expect(created.live).to.deep.equal({
+        locationName: 'Iowa, United States',
+        countryCode: 'US',
+        languageCode: 'en',
+        kind: 'subnational',
+        geoTargetId: 21145,
+      });
+    });
+
+    it('prefixes the D11 name with the brand in a shared workspace, and a caller name wins', async () => {
+      queueCreateRows({ shared: true });
+      let context = ctx({ data: geoBody() });
+      await controllerFor(context).createProject(context);
+      expect(stubs.runCreateMarket.firstCall.args[0].ctx.data.name).to.equal('Acme US-Iowa-en');
+
+      queueCreateRows();
+      context = ctx({ data: geoBody({ operationId: JOB, name: 'Iowa shop' }) });
+      await controllerFor(context).createProject(context);
+      expect(stubs.runCreateMarket.secondCall.args[0].ctx.data.name).to.equal('Iowa shop');
+    });
+
+    it('creates a country ID exactly as the matching market body', async () => {
+      queueCreateRows();
+      const context = ctx({ data: geoBody({ geoTargetId: 2840 }) });
+      expect((await controllerFor(context).createProject(context)).status).to.equal(201);
+      const [{ ctx: createCtx, subnationalLocation }] = stubs.runCreateMarket.firstCall.args;
+      expect(createCtx.data).to.deep.equal({
+        languageCode: 'en', brandNames: ['Acme'], siteId: SITE, generatePrompts: true, market: 'US', name: 'US-en',
+      });
+      expect(subnationalLocation).to.equal(undefined);
+    });
+
+    it('takes live from the create answer when the read after the create gives none', async () => {
+      queueCreateRows();
+      stubs.transport.listProjects.rejects(new SerenityTransportError(503, 'Semrush down'));
+      stubs.runCreateMarket.callsFake(async ({ onProjectCreated }) => {
+        await onProjectCreated(PROJECT, iowaProject());
+        return { status: 201, body: { workspaceId: WORKSPACE, projectId: PROJECT } };
+      });
+      let context = ctx({ data: geoBody() });
+      let created = await body(await controllerFor(context).createProject(context));
+      expect(created.live).to.include({ kind: 'subnational', locationName: 'Iowa, United States' });
+
+      // A create answer without the geography gives no live object.
+      queueCreateRows();
+      stubs.runCreateMarket.callsFake(async ({ onProjectCreated }) => {
+        await onProjectCreated(PROJECT, { id: PROJECT });
+        return { status: 201, body: { workspaceId: WORKSPACE, projectId: PROJECT } };
+      });
+      context = ctx({ data: geoBody({ operationId: JOB }) });
+      const second = await controllerFor(context).createProject(context);
+      expect(second.status).to.equal(201);
+      created = await body(second);
+      expect(created).to.not.have.property('live');
+    });
+
+    it('takes live from the create answer when the read after the create does not list the project yet', async () => {
+      queueCreateRows();
+      stubs.transport.listProjects.resolves({ items: [], total: 0 });
+      stubs.runCreateMarket.callsFake(async ({ onProjectCreated }) => {
+        await onProjectCreated(PROJECT, iowaProject());
+        return { status: 201, body: { workspaceId: WORKSPACE, projectId: PROJECT } };
+      });
+      const context = ctx({ data: geoBody() });
+      const created = await body(await controllerFor(context).createProject(context));
+      expect(created).to.include({ name: 'US-Iowa-en' });
+      expect(created.live).to.deep.equal({
+        locationName: 'Iowa, United States',
+        countryCode: 'US',
+        languageCode: 'en',
+        kind: 'subnational',
+        geoTargetId: 21145,
+      });
+    });
+
+    it('takes a country live object from the create answer for a market body', async () => {
+      queueCreateRows();
+      stubs.transport.listProjects.rejects(new SerenityTransportError(503, 'Semrush down'));
+      stubs.runCreateMarket.callsFake(async ({ onProjectCreated }) => {
+        await onProjectCreated(PROJECT, semrushProject({
+          settings: {
+            ai: {
+              location: { id: 2840, name: 'United States' },
+              country: { code: 'us' },
+              language: { name: 'en' },
+            },
+          },
+        }));
+        return { status: 201, body: { workspaceId: WORKSPACE, projectId: PROJECT } };
+      });
+      const context = ctx({ data: geoBody({ geoTargetId: undefined, market: 'US' }) });
+      const created = await body(await controllerFor(context).createProject(context));
+      expect(created.live).to.deep.equal({
+        locationName: 'United States', countryCode: 'US', languageCode: 'en', kind: 'country', geoTargetId: 2840,
+      });
+    });
+
+    it('does not evaluate the flag for a market body, also with geoTargetId null', async () => {
+      stubs.isSubnationalMarketsEnabled.resolves(false);
+      queueCreateRows();
+      const context = ctx({ data: geoBody({ geoTargetId: null, market: 'US' }) });
+      expect((await controllerFor(context).createProject(context)).status).to.equal(201);
+      expect(stubs.isSubnationalMarketsEnabled).not.to.have.been.called;
+      expect(stubs.runCreateMarket.firstCall.args[0]).to.not.have.property('subnationalLocation');
+      expect(stubs.runCreateMarket.firstCall.args[0].ctx.data).to.not.have.property('geoTargetId');
+
+      // A null geoTargetId is absent: the retry without it replays the same create.
+      const retry = ctx({ data: geoBody({ geoTargetId: undefined, market: 'US' }) });
+      retry.dataAccess.IdempotencyKey = context.dataAccess.IdempotencyKey;
+      expect((await controllerFor(retry).createProject(retry)).status).to.equal(201);
+      expect(stubs.runCreateMarket).to.have.been.calledOnce;
+    });
+
+    it('keeps a failed sub-national create with its project, and its retry resumes that project', async () => {
+      const quota = () => Object.assign(new ErrorWithStatusCode('Quota exceeded', 409), { code: 'quotaExceeded' });
+      tables.brand_to_semrush_projects.push({ data: [], error: null });
+      stubs.runCreateMarket.onFirstCall().callsFake(async ({ onProjectCreated }) => {
+        await onProjectCreated(PROJECT, iowaProject());
+        throw quota();
+      });
+      const context = ctx({ data: geoBody() });
+      expect((await controllerFor(context).createProject(context)).status).to.equal(409);
+      const [held] = [...idempotencyRows.values()];
+      expect(held.status).to.equal('failed');
+      expect(held.response).to.include({ semrushProjectId: PROJECT, held: true });
+
+      queueCreateRows();
+      const retry = ctx({ data: geoBody() });
+      retry.dataAccess.IdempotencyKey = context.dataAccess.IdempotencyKey;
+      expect((await controllerFor(retry).createProject(retry)).status).to.equal(201);
+      expect(stubs.runCreateMarket.secondCall.args[0].resumeProjectId).to.equal(PROJECT);
+      expect(stubs.runCreateMarket.firstCall.args[0]).to.not.have.property('resumeProjectId');
+    });
+
+    it('holds a resumed create that fails again, so a third try still resumes the same project', async () => {
+      const failAfterCreate = async ({ onProjectCreated }) => {
+        await onProjectCreated(PROJECT, iowaProject());
+        throw Object.assign(new ErrorWithStatusCode('Quota exceeded', 409), { code: 'quotaExceeded' });
+      };
+      // A rejected mapping write on a resumed project deletes nothing, so it is held too.
+      const mappingRefused = async ({ onProjectCreated }) => {
+        await onProjectCreated(PROJECT, { id: PROJECT });
+        throw Object.assign(new ErrorWithStatusCode('Project mapping conflicts', 409), { writeRejected: true });
+      };
+      stubs.runCreateMarket.onCall(0).callsFake(failAfterCreate);
+      stubs.runCreateMarket.onCall(1).callsFake(mappingRefused);
+      const model = ctx().dataAccess.IdempotencyKey;
+      const attempt = async () => {
+        const context = ctx({ data: geoBody() });
+        context.dataAccess.IdempotencyKey = model;
+        return (await controllerFor(context).createProject(context)).status;
+      };
+
+      // 1: fresh create, fails after Semrush created the project: held.
+      tables.brand_to_semrush_projects.push({ data: [], error: null });
+      expect(await attempt()).to.equal(409);
+      // 2: resume, its mapping write is refused: still held, nothing was deleted.
+      tables.brand_to_semrush_projects.push({ data: [], error: null });
+      expect(await attempt()).to.equal(409);
+      // 3: resume succeeds.
+      queueCreateRows();
+      expect(await attempt()).to.equal(201);
+      expect(stubs.runCreateMarket.getCalls().map((call) => call.args[0].resumeProjectId))
+        .to.deep.equal([undefined, PROJECT, PROJECT]);
+    });
+
+    it('after a resume: releases a project Semrush no longer has, and keeps one the location lookup refuses', async () => {
+      const holdOnce = async (context) => {
+        tables.brand_to_semrush_projects.push({ data: [], error: null });
+        stubs.runCreateMarket.callsFake(async ({ onProjectCreated }) => {
+          await onProjectCreated(PROJECT, iowaProject());
+          throw Object.assign(new ErrorWithStatusCode('Quota exceeded', 409), { code: 'quotaExceeded' });
+        });
+        await controllerFor(context).createProject(context);
+      };
+      const first = ctx({ data: geoBody() });
+      await holdOnce(first);
+      const model = first.dataAccess.IdempotencyKey;
+
+      // The resumed create fails in the location lookup (no Semrush create): the project stays held.
+      clearLocationSearchCache();
+      stubs.transport.searchLocations.rejects(new SerenityTransportError(400, 'Bad Request'));
+      const refused = ctx({ data: geoBody() });
+      refused.dataAccess.IdempotencyKey = model;
+      expect((await controllerFor(refused).createProject(refused)).status).to.equal(400);
+      expect([...idempotencyRows.values()][0]).to.deep.include({ status: 'failed' });
+      expect([...idempotencyRows.values()][0].response).to.include({ held: true, semrushProjectId: PROJECT });
+
+      // The resumed project is gone in Semrush: the receipt is released.
+      stubs.transport.searchLocations.resolves(locationsAnswer(IOWA, UNITED_STATES));
+      tables.brand_to_semrush_projects.push({ data: [], error: null });
+      stubs.runCreateMarket.callsFake(async () => {
+        throw Object.assign(new ErrorWithStatusCode('gone', 503), { code: 'recordedProjectGone' });
+      });
+      const gone = ctx({ data: geoBody() });
+      gone.dataAccess.IdempotencyKey = model;
+      expect((await controllerFor(gone).createProject(gone)).status).to.equal(503);
+      expect(stubs.runCreateMarket.lastCall.args[0].resumeProjectId).to.equal(PROJECT);
+      expect(idempotencyRows.size).to.equal(0);
+    });
+
+    it('holds a sub-national create from its checkpoint, so an interrupted one can resume; a market body or a country ID is not held', async () => {
+      const atCheckpoint = [];
+      const recordCheckpoint = async ({ onProjectCreated }) => {
+        await onProjectCreated(PROJECT, iowaProject());
+        atCheckpoint.push(structuredClone([...idempotencyRows.values()][0]));
+        return { status: 201, body: { projectId: PROJECT, workspaceId: WORKSPACE } };
+      };
+      for (const data of [geoBody(), geoBody({ geoTargetId: undefined, market: 'US' }), geoBody({ geoTargetId: 2840 })]) {
+        idempotencyRows.clear();
+        queueCreateRows();
+        stubs.runCreateMarket.callsFake(recordCheckpoint);
+        const context = ctx({ data });
+        // eslint-disable-next-line no-await-in-loop
+        expect((await controllerFor(context).createProject(context)).status).to.equal(201);
+      }
+      expect(atCheckpoint.map(({ status, response }) => [status, response.semrushProjectId, response.held]))
+        .to.deep.equal([
+          ['processing', PROJECT, true],
+          ['processing', PROJECT, undefined],
+          ['processing', PROJECT, undefined],
+        ]);
+    });
+
+    it('keeps a resume held when another project took the location (409 sliceExists), and resumes it later', async () => {
+      tables.brand_to_semrush_projects.push({ data: [], error: null });
+      stubs.runCreateMarket.onCall(0).callsFake(async ({ onProjectCreated }) => {
+        await onProjectCreated(PROJECT, iowaProject());
+        throw Object.assign(new ErrorWithStatusCode('Quota exceeded', 409), { code: 'quotaExceeded' });
+      });
+      stubs.runCreateMarket.onCall(1).resolves({
+        status: 409,
+        body: { error: 'sliceExists', message: 'Brand already has a live project for this location and language' },
+      });
+      const first = ctx({ data: geoBody() });
+      await controllerFor(first).createProject(first);
+      const model = first.dataAccess.IdempotencyKey;
+
+      tables.brand_to_semrush_projects.push({ data: [], error: null });
+      const taken = ctx({ data: geoBody() });
+      taken.dataAccess.IdempotencyKey = model;
+      const refused = await controllerFor(taken).createProject(taken);
+      expect(refused.status).to.equal(409);
+      expect((await body(refused)).error).to.equal('sliceExists');
+      expect([...idempotencyRows.values()][0]).to.deep.include({ status: 'failed' });
+      expect([...idempotencyRows.values()][0].response).to.include({ held: true, semrushProjectId: PROJECT });
+
+      queueCreateRows();
+      const free = ctx({ data: geoBody() });
+      free.dataAccess.IdempotencyKey = model;
+      expect((await controllerFor(free).createProject(free)).status).to.equal(201);
+      expect(stubs.runCreateMarket.getCalls().map((call) => call.args[0].resumeProjectId))
+        .to.deep.equal([undefined, PROJECT, PROJECT]);
+    });
+
+    it('releases a failed create of a market body or a country ID, of a gone project, or whose new project was deleted', async () => {
+      for (const [data, error] of [
+        [geoBody({ geoTargetId: undefined, market: 'US' }), new ErrorWithStatusCode('Quota exceeded', 409)],
+        [geoBody({ geoTargetId: 2840 }), new ErrorWithStatusCode('Quota exceeded', 409)],
+        [geoBody(), Object.assign(new ErrorWithStatusCode('gone', 503), { code: 'recordedProjectGone' })],
+        // A refused mapping write of a fresh create: the create deleted its new project.
+        [geoBody(), Object.assign(new ErrorWithStatusCode('Project mapping conflicts', 409), { writeRejected: true })],
+      ]) {
+        tables.brand_to_semrush_projects.push({ data: [], error: null });
+        stubs.runCreateMarket.callsFake(async ({ onProjectCreated }) => {
+          await onProjectCreated(PROJECT, iowaProject());
+          throw error;
+        });
+        const context = ctx({ data });
+        // eslint-disable-next-line no-await-in-loop
+        await controllerFor(context).createProject(context);
+        expect(idempotencyRows.size).to.equal(0);
+      }
     });
   });
 

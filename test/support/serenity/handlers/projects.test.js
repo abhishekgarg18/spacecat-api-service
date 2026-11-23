@@ -17,6 +17,7 @@ import sinon from 'sinon';
 import {
   CREATE_PROJECT_OPERATION_ENDPOINT,
   CREATE_PROJECT_OPERATION_LEASE_MS,
+  HELD_RESUME_LOG_KEY,
   PROJECTS_ROUTE,
   beginCreateProjectOperation,
   checkpointCreateProjectOperation,
@@ -39,6 +40,7 @@ import {
   readProjectAddressing,
   recordProjectSiteAndWorkspace,
   releaseCreateProjectOperation,
+  holdCreateProjectOperation,
   toProjectDto,
   updateProjectSite,
   workspaceHoldsOtherBrands,
@@ -588,6 +590,134 @@ describe('serenity project routes support (WP 1, LLMO-9084)', () => {
       expect(await other.conflict.json()).to.include({ error: 'idempotencyConflict' });
     });
 
+    it('a held failed create resumes its project on a retry with the same body (sub-national, LLMO-10151)', async () => {
+      const { entry: reserved } = await beginCreateProjectOperation(model, params());
+      await checkpointCreateProjectOperation(reserved, PROJECT, log);
+      await holdCreateProjectOperation(reserved, log, { organizationId: ORG, brandId: BRAND });
+      expect([...rows.values()][0]).to.deep.include({ status: 'failed' });
+      expect([...rows.values()][0].response).to.include({ held: true, semrushProjectId: PROJECT });
+      expect(log.warn).to.have.been.calledWith(
+        'serenity projects: failed sub-national create held for its retry',
+        { organizationId: ORG, brandId: BRAND, semrushProjectId: PROJECT },
+      );
+
+      // Another body under the same operationId is a conflict, and the held project stays.
+      const other = await beginCreateProjectOperation(model, params({ body: { market: 'DE' } }));
+      expect(await other.conflict.json()).to.include({ error: 'idempotencyConflict' });
+
+      const retry = await beginCreateProjectOperation(model, params(), log);
+      expect(retry.resumeProjectId).to.equal(PROJECT);
+      expect(log.info).to.have.been.calledOnceWith(HELD_RESUME_LOG_KEY, {
+        organizationId: ORG, brandId: BRAND, semrushProjectId: PROJECT, lapsed: false,
+      });
+      // The held receipt itself is claimed again: no new row, the project stays recorded.
+      expect(model.create).to.have.been.calledOnce;
+      expect(retry.entry.getResponse()).to.include({ semrushProjectId: PROJECT });
+      expect(retry.entry.getStatus()).to.equal('processing');
+      expect([...rows.values()][0]).to.deep.include({ status: 'processing' });
+    });
+
+    it('resumes an interrupted sub-national create, held from its checkpoint, once its lease lapsed', async () => {
+      const { entry: reserved } = await beginCreateProjectOperation(model, params());
+      await checkpointCreateProjectOperation(reserved, PROJECT, log, { held: true });
+      expect([...rows.values()][0]).to.deep.include({ status: 'processing' });
+      expect([...rows.values()][0].response).to.include({ held: true, semrushProjectId: PROJECT });
+      // A dead Lambda: nothing ends the create, and its lease lapses.
+      reserved.setResponse({ ...reserved.getResponse(), startedAt: '2026-01-01T00:00:00.000Z' });
+      await reserved.save();
+      const retry = await beginCreateProjectOperation(model, params(), log);
+      expect(retry).to.not.have.property('replay');
+      expect(retry.resumeProjectId).to.equal(PROJECT);
+      expect(model.create).to.have.been.calledOnce;
+      expect(log.info).to.have.been.calledOnceWith(HELD_RESUME_LOG_KEY, {
+        organizationId: ORG, brandId: BRAND, semrushProjectId: PROJECT, lapsed: true,
+      });
+    });
+
+    it('never resumes a receipt whose release failed, even one that was held', async () => {
+      const { entry: reserved } = await beginCreateProjectOperation(model, params());
+      await checkpointCreateProjectOperation(reserved, PROJECT, log, { held: true });
+      reserved.remove = sandbox.stub().rejects(new Error('database down'));
+      await releaseCreateProjectOperation(reserved, log);
+      expect([...rows.values()][0]).to.deep.include({ status: 'failed' });
+      expect([...rows.values()][0].response).to.include({ held: false, semrushProjectId: PROJECT });
+      const retry = await beginCreateProjectOperation(model, params(), log);
+      expect(retry).to.not.have.property('resumeProjectId');
+      expect(retry.entry).to.exist;
+      expect(log.info).not.to.have.been.calledWith(HELD_RESUME_LOG_KEY);
+    });
+
+    it('resumes a held create again when its resume stopped and its lease lapsed', async () => {
+      const { entry: reserved } = await beginCreateProjectOperation(model, params());
+      await checkpointCreateProjectOperation(reserved, PROJECT, log);
+      await holdCreateProjectOperation(reserved, log);
+      const { entry: claimed } = await beginCreateProjectOperation(model, params());
+      // The resume stops (a dead Lambda): the receipt stays processing past its lease.
+      claimed.setResponse({ ...claimed.getResponse(), startedAt: '2026-01-01T00:00:00.000Z' });
+      await claimed.save();
+      const retry = await beginCreateProjectOperation(model, params());
+      expect(retry).to.not.have.property('replay');
+      expect(retry.resumeProjectId).to.equal(PROJECT);
+      const other = await beginCreateProjectOperation(model, params({ body: { market: 'DE' } }));
+      expect(await other.conflict.json()).to.include({ error: 'idempotencyConflict' });
+    });
+
+    it('a held create whose claim cannot be saved stays held for the next retry', async () => {
+      const { entry: reserved } = await beginCreateProjectOperation(model, params());
+      await checkpointCreateProjectOperation(reserved, PROJECT, log);
+      await holdCreateProjectOperation(reserved, log);
+      const failing = model.findActiveKey;
+      model.findActiveKey = sandbox.stub().callsFake(async (key) => {
+        const held = await failing(key);
+        held.save = sandbox.stub().rejects(new Error('database down'));
+        return held;
+      });
+      const refused = await beginCreateProjectOperation(model, params()).catch((e) => e);
+      expect(refused.status).to.equal(503);
+      expect(refused.cause.message).to.equal('database down');
+      model.findActiveKey = failing;
+      expect([...rows.values()][0]).to.deep.include({ status: 'failed' });
+      const next = await beginCreateProjectOperation(model, params());
+      expect(next.resumeProjectId).to.equal(PROJECT);
+    });
+
+    it('never resumes a failed receipt that was not held, such as a market create the release could not delete', async () => {
+      const { entry: reserved } = await beginCreateProjectOperation(model, params());
+      await checkpointCreateProjectOperation(reserved, PROJECT, log);
+      reserved.setStatus('failed');
+      await reserved.save();
+      const retry = await beginCreateProjectOperation(model, params());
+      expect(retry).to.not.have.property('resumeProjectId');
+      expect(retry.entry.getResponse()).to.not.have.property('semrushProjectId');
+      expect(model.create).to.have.been.calledTwice;
+    });
+
+    it('releases a held create that recorded no project, and logs a hold that cannot be saved', async () => {
+      const { entry: reserved } = await beginCreateProjectOperation(model, params());
+      await holdCreateProjectOperation(reserved, log);
+      expect(rows.size).to.equal(0);
+      const retry = await beginCreateProjectOperation(model, params());
+      expect(retry).to.not.have.property('resumeProjectId');
+
+      const broken = {
+        getResponse: () => ({ semrushProjectId: PROJECT }),
+        setStatus: sandbox.stub(),
+        setResponse: sandbox.stub(),
+        save: sandbox.stub().rejects(new Error('x')),
+      };
+      await holdCreateProjectOperation(broken, log);
+      expect(broken.setStatus).to.have.been.calledWith('failed');
+      expect(log.error).to.have.been.calledWithMatch('could not be kept for its retry');
+      await holdCreateProjectOperation(broken, log, { organizationId: ORG, brandId: BRAND });
+      expect(log.error).to.have.been.calledWith(
+        'serenity projects: failed create could not be kept for its retry',
+        {
+          organizationId: ORG, brandId: BRAND, semrushProjectId: PROJECT, error: 'x',
+        },
+      );
+      await holdCreateProjectOperation(broken);
+    });
+
     it('keeps the checkpoint when the create completes, and logs a checkpoint that cannot be saved', async () => {
       const { entry: reserved } = await beginCreateProjectOperation(model, params());
       await checkpointCreateProjectOperation(reserved, PROJECT, log);
@@ -601,6 +731,17 @@ describe('serenity project routes support (WP 1, LLMO-9084)', () => {
       expect(broken.setResponse).to.have.been.calledWith({ semrushProjectId: PROJECT });
       expect(log.error).to.have.been.calledWithMatch('could not be checkpointed');
       await checkpointCreateProjectOperation(broken, PROJECT);
+      await checkpointCreateProjectOperation(broken, PROJECT, log, { held: true });
+      expect(broken.setResponse).to.have.been.calledWith({ semrushProjectId: PROJECT, held: true });
+      await checkpointCreateProjectOperation(broken, PROJECT, log, {
+        organizationId: ORG, brandId: BRAND,
+      });
+      expect(log.error).to.have.been.calledWith(
+        'serenity projects: created project could not be checkpointed on the receipt',
+        {
+          organizationId: ORG, brandId: BRAND, semrushProjectId: PROJECT, error: 'x',
+        },
+      );
     });
 
     it('keeps a running create within its lease and treats a receipt without a start as lapsed', async () => {

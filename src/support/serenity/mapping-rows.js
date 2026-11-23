@@ -238,6 +238,46 @@ async function upsertMappingRowLenient(dataAccess, {
 }
 
 /**
+ * Does the brand have a live project, other than `exceptProjectId`, on this location and
+ * language? The mapping rows allow one ({@link LIVE_SLICE_INDEX}: brand, `semrush_location_id`,
+ * language, live rows only). A sub-national project is never found by its location in Semrush
+ * (sub-national markets spec, D16), so these rows answer before Semrush creates anything.
+ *
+ * The read is an early answer, not the guarantee: two creates can both pass it. The index then
+ * keeps one live row, as on the `market` path: a strict write ({@link upsertMappingRow}) is
+ * refused and the create deletes its new project; a lenient write skips the row.
+ *
+ * @param {any} dataAccess - with `services.postgrestClient`.
+ * @param {{
+ *   brandId: string,
+ *   geoTargetId: number,
+ *   languageCode: string|null,
+ *   exceptProjectId?: string|null,
+ * }} slice - `exceptProjectId`: the project a held create resumes, which is not another one.
+ * @returns {Promise<boolean>}
+ */
+export async function liveSliceHeldByOtherProject(dataAccess, {
+  brandId, geoTargetId, languageCode, exceptProjectId,
+}) {
+  const { data, error } = await dataAccess.services.postgrestClient
+    .from('brand_to_semrush_projects')
+    .select('semrush_project_id')
+    .eq('brand_id', brandId)
+    .eq('semrush_location_id', geoTargetId)
+    .eq('language', languageCode)
+    .is('deleted_at', null)
+    .limit(2);
+  if (error || !Array.isArray(data)) {
+    throw Object.assign(
+      new ErrorWithStatusCode('Project mapping could not be read', 503),
+      { cause: error },
+    );
+  }
+  const except = hasText(exceptProjectId ?? '') ? String(exceptProjectId).toLowerCase() : null;
+  return data.some((row) => String(row.semrush_project_id).toLowerCase() !== except);
+}
+
+/**
  * Writes the mapping row of a project that was just created or adopted, or restores its
  * tombstone. With `options.requireComplete` (orgs with `serenity_v2`, the default), every
  * insert or restore carries the project's Semrush workspace (the workspace that

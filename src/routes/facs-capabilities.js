@@ -1042,6 +1042,7 @@ const routeFacsCapabilities = {
       'POST /v2/orgs/:spaceCatId/serenity/workspaces': 'llmo/can_edit_workspace',
       'PATCH /v2/orgs/:spaceCatId/serenity/workspaces/:workspaceId': 'llmo/can_edit_workspace',
       'GET /v2/orgs/:spaceCatId/serenity/languages': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/serenity/locations': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/serenity/prompt-usage': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/filter-dimensions': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/weeks': 'llmo/can_view',

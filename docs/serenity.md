@@ -10,7 +10,10 @@ draft created by that request; an adopted draft is never deleted. For a newly
 created draft, missing mapping acknowledgement or unsuccessful compensation returns
 `projectMappingReconciliationRequired` with HTTP 409. Retain the reported workspace
 and project IDs for reconciliation; do not retry market creation until the mapping
-and draft have been reconciled. Transport failures and response-shape errors do not
+and draft have been reconciled. A sub-national `geoTargetId` project create is the
+exception: its `operationId` record keeps the project, and a retry with the same
+`operationId` and body resumes it (see "Sub-national project create and location
+search" below). Transport failures and response-shape errors do not
 prove that a write was rejected.
 An adopted draft retains the mapping error response, including HTTP 503 for
 unavailable acknowledgement, without attempting cleanup.
@@ -2167,12 +2170,13 @@ The five metric routes `market-tracking-trends`, `kpi-headlines`,
 even if empty. Use their dedicated `category`, `type`, `origin` and `source`
 filters instead; multiple categories are matched with OR semantics.
 
-Two **org-level** catalogue routes are brand-independent (prefixed with `/v2/orgs/:spaceCatId`, no `:brandId`) and are used to populate UI selectors before any brand/market exists:
+Three **org-level** catalogue routes are brand-independent (prefixed with `/v2/orgs/:spaceCatId`, no `:brandId`) and are used to populate UI selectors before any brand/market exists:
 
 | Method | Path | Purpose | OperationId |
 |---|---|---|---|
 | GET | `/serenity/models` | Global AI-model catalog (`GET /v1/ai_models`) | `listSerenityOrgModels` |
 | GET | `/serenity/languages` | Supported Semrush language catalog (`GET /v1/languages`) | `listSerenityOrgLanguages` |
+| GET | `/serenity/locations?q=` | Semrush location search for the market picker (`GET /v1/locations`); 404 while `FT_LLMO-7548` is off (see "Sub-national project create" below) | `searchSerenityOrgLocations` |
 
 ### Sentiment Analysis dashboard (LLMO-7837)
 
@@ -2460,8 +2464,21 @@ Spec: `mysticat-architecture/products/abv/abv-sub-national-markets.md` (sections
 - `kind` follows decision D14. A positive `location.id` decides by the country lookup on the ID. A null ID with the Google name of the project's country, or with no name, is a country project. Any other null-ID project is looked up by its exact name in the Semrush location search (`GET /v1/locations`, user token, cached for one hour in `location-search.js`): an exact match of type `country` in the project's country is a country project; any other type, or no match, is sub-national. The exact match prefers an item in the project's country; an item that carries no country can also match, but an item in another country never does. Semrush UI projects keep `location.id: null`, so a null ID never makes a sub-national project read as its country.
 - Only a lookup that can change the result is made. On a slice, an undecided project is looked up only when it is older than the oldest project already decided as a country project there. The bulk prompt routes, finalize and prompt import look up only the slices their inputs address, so a request that names every project by `semrushProjectId` makes no location search. Callers that share an in-flight search ask again with their own token only after a `401` or `403`.
 - `GET /serenity/markets` lists country projects only. `buildSliceProjectMap` and the slice path of `resolveProject` give sub-national projects no `(geoTargetId, languageCode)` entry: they are reachable only by `semrushProjectId`.
-- A failed location search on the markets list and the project routes keeps today's error mapping (`mapError`): a `401`, `403` or `409` from Semrush answers that status, and other upstream failures answer `502 serenityUpstreamError`. Bulk prompt create, bulk delete, finalize and prompt import fail only the rows whose slice it leaves undecided. The create answer omits `live` instead.
+- A failed location search on the markets list and the project routes keeps today's error mapping (`mapError`): a `401`, `403` or `409` from Semrush answers that status, and other upstream failures answer `502 serenityUpstreamError`. Bulk prompt create, bulk delete, finalize and prompt import fail only the rows whose slice it leaves undecided. The project create answer, `market` bodies included, then takes `live` from Semrush's answer to the create (for a resumed or adopted project, Semrush's read of it) when that answer has the location name, country and language, and otherwise omits it (LLMO-10151).
 - Prompt usage and default model selection count every project, sub-national included, without a location search (`listProjectSlices`).
+- The Semrush location search answers `{status, action, result: {locations: [...]}}` (checked live on 2026-11-20); `location-search.js` reads `result.locations` or a bare array. Any other body is a `502` and is not cached. A cache hit refreshes the entry, so the cache (at most 1,000 entries) evicts the least recently used one.
+
+### Sub-national project create and location search (LLMO-10151)
+
+Spec: `mysticat-architecture/products/abv/abv-sub-national-markets.md` (section 7.3). Everything here is off until the LaunchDarkly flag `FT_LLMO-7548` is on for the organization. The API evaluates it with the organization context of the LLMO UI (`key` = the SpaceCat organization ID of the path, `identityProviderId` = its IMS org; `subnational-markets-flag.js`), so one targeting rule serves both. A LaunchDarkly failure reads as off.
+
+- `GET /v2/orgs/:spaceCatId/serenity/locations?q=` searches Semrush (`GET /v1/locations?q=&filter_engine=google`) with the caller's token and answers `{items: [{id, name, type, countryCode}]}`. Same organization and access checks as `/serenity/languages`; then 404 while the flag is off; `q` must have 2 to 100 characters after trimming. Items without an ID or a country are left out. Results are cached for one hour per text (`location-search.js`).
+- `POST …/serenity/projects` accepts `geoTargetId` instead of `market` (exactly one of the two). Flag off, both fields, or a value that is not a positive integer: 400 `invalidRequest` with `fieldErrors.geoTargetId`. The ID is checked with `GET /v1/locations?id=` through the same cache (`resolveCreateLocation`, `create-location.js`): Semrush answers it with the location and its parents, so the item with the requested ID is taken; an unknown ID gets a Semrush 400, logged (Semrush code and message, at most 200 characters) and answered as 400 `unknownLocation`; another Semrush failure keeps today's mapping (a Semrush 401, 403 or 409 answers that status, other failures `502 serenityUpstreamError`) and creates nothing.
+- A country ID (`marketForGeoTargetId`, for example 2840) is rewritten to its ISO-2 `market`, so the create is exactly the `market` create.
+- Any other location is passed to `handleCreateMarketSubworkspace` as `subnationalLocation`. Semrush gets `country_code` (the item's, lower case), `location_name` (the exact item `name`, D7) and `location_id`; the mapping row stores the ID as `semrush_location_id`. The default name is `<COUNTRY>-<first segment of the name>-<language>` (D11, for example `US-Iowa-en`), prefixed with the brand name in a shared workspace. No project is looked up by location in Semrush (no draft adoption by location, D16), and no starter prompts are generated: location-aware suggestions come later (LLMO-10209). The mapping rows allow one live project per brand, location and language (`uq_brand_to_semrush_slice_live`), so the create first reads the brand's live rows and answers 409 `sliceExists` before the Semrush create (only the location ID check runs first) when another project holds this location and language; the project a held create resumes does not count.
+- Because no project is found again by its location, a sub-national create that fails after Semrush made the project keeps its `operationId` receipt as `failed`, marked `held`, with the project ID (`holdCreateProjectOperation`, which logs each hold with its project). A retry with the same `operationId` and body claims that receipt in place and resumes the project (`resumeProjectId`, `readRecordedProject`) instead of creating another; a failed claim answers 503 and leaves the receipt held. The receipt is already marked `held` when Semrush returns the project (`checkpointCreateProjectOperation`), so a create that is interrupted (for example a Lambda timeout) is resumed the same way once its 15-minute lease lapses, and a resume that stops is resumed again. The same `operationId` with another body answers `409 idempotencyConflict`. The receipt is released, as before, for `market` bodies and country IDs (location adoption), for a recorded project that Semrush no longer has (`recordedProjectGone`), and for a fresh create whose mapping write was refused (the create deleted its new project). A held receipt expires with its key after 24 hours. A `geoTargetId: null` is treated as absent.
+- The allowed location types are the `ALLOWED_LOCATION_TYPES` setting in `location-search.js` (D1; `null` = every type). The two Semrush calls can name one location differently (Iowa is `state` by `q` and `region` by `id`), so a restricted list must name both.
+- The create answer takes `live` from the read after the create; when that read gives none, from Semrush's answer to the create (when it carries the location name, country and language); otherwise it omits `live`.
 
 ## The onboarding flow
 
@@ -2519,7 +2536,9 @@ A definite mapping rejection compensates only a newly created draft. Adopted
 drafts are never deleted. For a newly created draft, an uncertain mapping
 acknowledgement or failed cleanup returns `projectMappingReconciliationRequired`
 with the workspace/project identity;
-reconcile that state before retrying creation. Neither case proceeds to downstream
+reconcile that state before retrying creation. A sub-national `geoTargetId` project
+create is the exception: a retry with the same `operationId` and body resumes the
+kept project, and its message says so. Neither case proceeds to downstream
 configuration, generation or publication without acknowledged mapping persistence.
 
 **`siteId` is authoritative over `brandDomain` (LLMO-6405 Phase 2).** A market created from an already-onboarded URL can send `siteId` (the SpaceCat Site UUID) instead of, or alongside, a raw `brandDomain`. When `siteId` is supplied, its resolved Site identity is **always** used for the project's Semrush URL values — even if the request also carries a `brandDomain` that differs from it; a mismatch is the normal, intended shape (most brands have markets on Sites other than their apex domain) and is never compared or rejected. `brandDomain` is consulted **only** when no `siteId` was supplied. The server derives **both** Semrush URL values from the resolved Site's `base_url` in one read (`resolveSiteIdentity`): the project `domain` (bare host, the same normalization as every other brand→domain derivation) and the project's tracked `primary_url` (host + path, scheme-less to match the stored upstream form). They come from one read so the two can never describe different URLs; a supplied-but-unresolvable `siteId` is a hard 400, regardless of whether a `brandDomain` was also supplied — it never silently falls back. `primary_url` is always derived server-side and never read from the request body. At least one of `siteId`/`brandDomain` is required. A supplied `siteId` also makes the post-201 mirror link **that** Site directly (skipping the domain→Site find-or-create — see below); the linked `siteId` then surfaces on the market DTO (`GET /serenity/markets[/:slice]`). The controller resolves identity through `resolveMarketIdentity` before invoking the child-workspace handler with the derived domain and primary URL. The handler's narrowed data access does not re-resolve Site identity. When `siteId` is absent, the raw `brandDomain` is used.

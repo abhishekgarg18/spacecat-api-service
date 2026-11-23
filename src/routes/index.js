@@ -530,6 +530,7 @@ export default function getRouteHandlers(
     /* eslint-enable max-len */
     // Brand-independent Semrush language catalog (add-brand wizard language picker).
     'GET /v2/orgs/:spaceCatId/serenity/languages': serenityController.listOrgLanguages,
+    'GET /v2/orgs/:spaceCatId/serenity/locations': serenityController.searchOrgLocations,
     // Org-wide configured prompt total across all active brands (Prompt Library usage).
     'GET /v2/orgs/:spaceCatId/serenity/prompt-usage': serenityController.getOrgPromptUsage,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate': serenityController.activate,

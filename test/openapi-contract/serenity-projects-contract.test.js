@@ -140,6 +140,23 @@ describe('OpenAPI contract — /serenity/projects (WP 1)', () => {
     expect(validate(withoutOperationId)).to.equal(false);
   });
 
+  it('accepts exactly one of market or geoTargetId on create, with a null geoTargetId as absent (LLMO-10151)', () => {
+    const body = jsonBody(`${BASE}/projects`, 'post');
+    const validate = ajv.compile(body.schema);
+    const { value: market } = body.examples.withName;
+    const { value: subnational } = body.examples.subnational;
+
+    expectExamplesValid(body);
+    expect(validate({ ...market, geoTargetId: null })).to.equal(true);
+    expect(validate({ ...market, geoTargetId: 21145 })).to.equal(false);
+    expect(validate({ ...subnational, geoTargetId: null })).to.equal(false);
+    expect(validate({ ...subnational, geoTargetId: 0 })).to.equal(false);
+    expect(validate({ ...subnational, geoTargetId: 2 ** 53 })).to.equal(false);
+    const { geoTargetId, ...neither } = subnational;
+    expect(geoTargetId).to.equal(21145);
+    expect(validate(neither)).to.equal(false);
+  });
+
   it('accepts an optional workspaceId UUID on create and documents its refusals (W6)', () => {
     const body = jsonBody(`${BASE}/projects`, 'post');
     const validate = ajv.compile(body.schema);

@@ -479,9 +479,11 @@ const routeRequiredCapabilities = {
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/models': 'brand:read',
   'PUT /v2/orgs/:spaceCatId/brands/:brandId/serenity/models': 'brand:write',
   // Org-level Semrush catalogue lookups (brand-independent): read-only, org
-  // access enforced in the controller (listOrgModels / listOrgLanguages).
+  // access enforced in the controller (listOrgModels / listOrgLanguages /
+  // searchOrgLocations).
   'GET /v2/orgs/:spaceCatId/serenity/models': 'organization:read',
   'GET /v2/orgs/:spaceCatId/serenity/languages': 'organization:read',
+  'GET /v2/orgs/:spaceCatId/serenity/locations': 'organization:read',
   // Org-wide prompt total across brands (getOrgPromptUsage): read-only, org access in controller.
   'GET /v2/orgs/:spaceCatId/serenity/prompt-usage': 'organization:read',
   // Elements/brand-presence routes - all are :brandId-scoped, so S2S consumers need

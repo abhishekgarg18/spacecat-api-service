@@ -121,10 +121,14 @@ function makeTransport(overrides = {}) {
 const SITE_ID = '12121212-3434-4565-8787-909090909090';
 const UUID_WS = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 
-function mappingQuery(single = { data: { id: 'mapping-1' }, error: null }) {
+function mappingQuery(single = { data: { id: 'mapping-1' }, error: null }, liveRows = []) {
   return {
     select: sinon.stub().returnsThis(),
     eq: sinon.stub().returnsThis(),
+    is: sinon.stub().returnsThis(),
+    // The live rows of a slice (sub-national duplicate check).
+    limit: sinon.stub().resolves(liveRows instanceof Error
+      ? { data: null, error: liveRows } : { data: liveRows, error: null }),
     maybeSingle: sinon.stub().resolves({ data: null, error: null }),
     upsert: sinon.stub().returnsThis(),
     single: sinon.stub().resolves(single),
@@ -1285,7 +1289,8 @@ describe('markets-subworkspace handlers', () => {
         expect(error).to.be.instanceOf(Error);
         if (scenario.held) {
           expect(error).to.include({ status: 409, code: 'projectMappingReconciliationRequired' });
-          expect(error.message).to.include(workspaceId).and.include('new-proj');
+          expect(error.message).to.include(workspaceId).and.include('new-proj')
+            .and.include('do not retry creation');
         } else {
           expect(error.message).to.include('could not be persisted');
         }
@@ -1297,6 +1302,39 @@ describe('markets-subworkspace handlers', () => {
         expect(transport.publishProject).not.to.have.been.called;
         expect(transport.updateProject).not.to.have.been.called;
       });
+    });
+
+    it('tells a sub-national create that a retry of the same create resumes its kept project (LLMO-10151)', async () => {
+      const workspaceId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+      for (const cleanup of ['none', 'failed']) {
+        const query = mappingQuery({
+          data: null,
+          error: { code: cleanup === 'none' ? 'PGRST116' : '23503', message: 'mapping write failed' },
+        });
+        const transport = makeTransport();
+        transport.deleteProject.rejects(new SerenityTransportError(503, 'unavailable'));
+        // eslint-disable-next-line no-await-in-loop
+        const error = await handleCreateMarketSubworkspace(
+          transport,
+          makeBrand(),
+          PARENT,
+          { ...createBody, market: undefined },
+          log,
+          workspaceId,
+          null,
+          {
+            serenityV2: true,
+            dataAccess: mappingDataAccess(query),
+            siteId: SITE_ID,
+            subnationalLocation: {
+              geoTargetId: 21145, locationName: 'Iowa, United States', countryCode: 'US', type: 'region',
+            },
+          },
+        ).catch((e) => e);
+        expect(error).to.include({ status: 409, code: 'projectMappingReconciliationRequired' });
+        expect(error.message).to.include('a retry with the same operationId and body resumes this project')
+          .and.not.include('do not retry');
+      }
     });
 
     it('does not touch the mapping row when options.dataAccess is omitted', async () => {
@@ -2099,18 +2137,242 @@ describe('markets-subworkspace handlers', () => {
         { onProjectCreated },
       );
       expect(res.status).to.equal(201);
-      expect(onProjectCreated).to.have.been.calledOnceWith(res.body.projectId);
+      expect(onProjectCreated).to.have.been.calledOnceWithExactly(res.body.projectId, { id: 'new-proj' });
       expect(onProjectCreated).to.have.been.calledBefore(created.publishProject);
 
+      const draft = proj({ id: 'draft-1', status: 'draft' });
       const adopted = makeTransport({
-        listProjects: sinon.stub().resolves({ items: [proj({ id: 'draft-1', status: 'draft' })] }),
+        listProjects: sinon.stub().resolves({ items: [draft] }),
       });
       const onAdopted = sinon.stub().resolves();
       const options = { onProjectCreated: onAdopted };
       const brand = makeBrand();
       const args = [adopted, brand, PARENT, createBody, log, null, null, options];
       await handleCreateMarketSubworkspace(...args);
-      expect(onAdopted).to.have.been.calledOnceWith('draft-1');
+      expect(onAdopted).to.have.been.calledOnceWithExactly('draft-1', draft);
+    });
+
+    it('creates a sub-national project from a resolved location instead of market (LLMO-10151)', async () => {
+      const query = mappingQuery();
+      // No project is looked up by location (D16): a failing listing cannot stop the create; only
+      // the best-effort brand-URL step lists the workspace, after the create.
+      const transport = makeTransport({
+        listProjects: sinon.stub().rejects(new SerenityTransportError(503, 'listing down')),
+      });
+      const body = { ...createBody, market: undefined };
+      const res = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand({ workspaceId: UUID_WS }),
+        PARENT,
+        body,
+        log,
+        null,
+        null,
+        {
+          serenityV2: true,
+          dataAccess: mappingDataAccess(query),
+          siteId: SITE_ID,
+          subnationalLocation: {
+            geoTargetId: 21145, locationName: 'Iowa, United States', countryCode: 'US', type: 'region',
+          },
+        },
+      );
+      expect(res.status).to.equal(201);
+      expect(res.body.geoTargetId).to.equal(21145);
+      // D7 and D11: the exact Semrush name, its country in lower case, the ID, the default name.
+      expect(transport.createProject.firstCall.args[1]).to.include({
+        name: 'US-Iowa-en',
+        country_code: 'us',
+        location_id: 21145,
+        location_name: 'Iowa, United States',
+      });
+      expect(query.upsert.firstCall.args[0]).to.include({
+        semrush_location_id: 21145, language: 'en',
+      });
+      expect(transport.listProjects.getCalls()
+        .every((call) => call.calledAfter(transport.createProject.firstCall))).to.equal(true);
+    });
+
+    it('refuses a second live sub-national project on one location and language before Semrush (LLMO-10151)', async () => {
+      const query = mappingQuery(undefined, [{ semrush_project_id: 'other-project' }]);
+      const transport = makeTransport();
+      const res = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand({ workspaceId: UUID_WS }),
+        PARENT,
+        { ...createBody, market: undefined },
+        log,
+        null,
+        null,
+        {
+          serenityV2: true,
+          dataAccess: mappingDataAccess(query),
+          siteId: SITE_ID,
+          subnationalLocation: {
+            geoTargetId: 21145, locationName: 'Iowa, United States', countryCode: 'US', type: 'region',
+          },
+        },
+      );
+      expect(res).to.deep.equal({
+        status: 409,
+        body: {
+          error: 'sliceExists',
+          message: 'Brand already has a live project for this location and language',
+        },
+      });
+      expect(query.eq.args).to.deep.include.members([
+        ['brand_id', BRAND], ['semrush_location_id', 21145], ['language', 'en'],
+      ]);
+      expect(query.is).to.have.been.calledWith('deleted_at', null);
+      Object.values(transport).forEach((method) => expect(method).not.to.have.been.called);
+    });
+
+    it('fails the sub-national create with 503 when the live rows cannot be read (LLMO-10151)', async () => {
+      const transport = makeTransport();
+      const error = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand({ workspaceId: UUID_WS }),
+        PARENT,
+        { ...createBody, market: undefined },
+        log,
+        null,
+        null,
+        {
+          serenityV2: true,
+          dataAccess: mappingDataAccess(mappingQuery(undefined, new Error('read failed'))),
+          siteId: SITE_ID,
+          subnationalLocation: {
+            geoTargetId: 21145, locationName: 'Iowa, United States', countryCode: 'US', type: 'region',
+          },
+        },
+      ).catch((e) => e);
+      expect(error.status).to.equal(503);
+      expect(error.cause.message).to.equal('read failed');
+      expect(transport.createProject).not.to.have.been.called;
+    });
+
+    it('logs a skipped duplicate check when no mapping rows can be read, and creates (LLMO-10151)', async () => {
+      const warned = { info: sinon.stub(), warn: sinon.stub(), error: sinon.stub() };
+      const transport = makeTransport();
+      const res = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand({ workspaceId: UUID_WS }),
+        PARENT,
+        { ...createBody, market: undefined },
+        warned,
+        null,
+        null,
+        {
+          subnationalLocation: {
+            geoTargetId: 21145, locationName: 'Iowa, United States', countryCode: 'US', type: 'region',
+          },
+        },
+      );
+      expect(res.status).to.equal(201);
+      expect(warned.warn).to.have.been.calledWith('serenity.subnational.sliceCheckSkipped', {
+        brandId: BRAND, geoTargetId: 21145, languageCode: 'en',
+      });
+      expect(transport.createProject).to.have.been.calledOnce;
+    });
+
+    it('refuses a resume when another live project holds its location and language (LLMO-10151)', async () => {
+      const transport = makeTransport({ getProject: sinon.stub().resolves({ id: 'recorded' }) });
+      const res = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand({ workspaceId: UUID_WS }),
+        PARENT,
+        { ...createBody, market: undefined },
+        log,
+        null,
+        null,
+        {
+          serenityV2: true,
+          dataAccess: mappingDataAccess(mappingQuery(undefined, [
+            { semrush_project_id: 'RECORDED' }, { semrush_project_id: 'other-project' },
+          ])),
+          siteId: SITE_ID,
+          resumeProjectId: 'recorded',
+          subnationalLocation: {
+            geoTargetId: 21145, locationName: 'Iowa, United States', countryCode: 'US', type: 'region',
+          },
+        },
+      );
+      expect(res.status).to.equal(409);
+      expect(res.body.error).to.equal('sliceExists');
+      Object.values(transport).forEach((method) => expect(method).not.to.have.been.called);
+    });
+
+    it('resumes the recorded sub-national project instead of creating another (LLMO-10151)', async () => {
+      const onProjectCreated = sinon.stub().resolves();
+      const read = {
+        id: 'RECORDED',
+        location: { id: 21145, name: 'Iowa, United States' },
+        country: { code: 'us' },
+        language: { code: 'en' },
+      };
+      const transport = makeTransport({ getProject: sinon.stub().resolves(read) });
+      const res = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand({ workspaceId: UUID_WS }),
+        PARENT,
+        { ...createBody, market: undefined },
+        log,
+        null,
+        null,
+        {
+          serenityV2: true,
+          // The live row of the resumed project itself does not refuse the resume.
+          dataAccess: mappingDataAccess(mappingQuery(undefined, [{ semrush_project_id: 'RECORDED' }])),
+          siteId: SITE_ID,
+          resumeProjectId: 'recorded',
+          onProjectCreated,
+          subnationalLocation: {
+            geoTargetId: 21145, locationName: 'Iowa, United States', countryCode: 'US', type: 'region',
+          },
+        },
+      );
+      expect(res.status).to.equal(201);
+      expect(res.body.projectId).to.equal('recorded');
+      expect(transport.createProject).not.to.have.been.called;
+      expect(transport.getProject).to.have.been.calledOnceWithExactly(UUID_WS, 'recorded');
+      // The read project goes on, so the caller can build `live` from it; its ID stays the one
+      // recorded.
+      expect(onProjectCreated).to.have.been.calledOnceWithExactly('recorded', { ...read, id: 'recorded' });
+    });
+
+    it('passes the recorded ID alone when the read of a resumed project has no body (LLMO-10151)', async () => {
+      const onProjectCreated = sinon.stub().resolves();
+      const transport = makeTransport({ getProject: sinon.stub().resolves(undefined) });
+      const res = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand({ workspaceId: UUID_WS }),
+        PARENT,
+        { ...createBody, market: undefined },
+        log,
+        null,
+        null,
+        {
+          serenityV2: true,
+          dataAccess: mappingDataAccess(mappingQuery(undefined, [])),
+          siteId: SITE_ID,
+          resumeProjectId: 'recorded',
+          onProjectCreated,
+          subnationalLocation: {
+            geoTargetId: 21145, locationName: 'Iowa, United States', countryCode: 'US', type: 'region',
+          },
+        },
+      );
+      expect(res.status).to.equal(201);
+      expect(onProjectCreated).to.have.been.calledOnceWithExactly('recorded', { id: 'recorded' });
+    });
+
+    it('still requires market when no sub-national location is given', async () => {
+      const transport = makeTransport();
+      const body = { ...createBody, market: undefined };
+      const res = await handleCreateMarketSubworkspace(transport, makeBrand(), PARENT, body, log);
+      expect(res.status).to.equal(400);
+      expect(res.body.message).to.include('market must be an ISO-2 country code');
+      expect(transport.createProject).not.to.have.been.called;
     });
 
     it('runs beforeProjectWrite only right before a create or an adoption (WP 1 W6)', async () => {
@@ -3405,7 +3667,7 @@ describe('handleCreateMarketSubworkspace — configured create options (LLMO-910
     expect(transport.getProject).to.have.been.calledOnceWithExactly(UUID_WS, 'recorded');
     expect(transport.createProject).not.to.have.been.called;
     expect(beforeProjectWrite).to.have.been.calledOnce;
-    expect(onProjectCreated).to.have.been.calledOnceWithExactly('recorded');
+    expect(onProjectCreated).to.have.been.calledOnceWithExactly('recorded', { id: 'recorded' });
     expect(query.upsert.firstCall.args[0]).to.include({ semrush_project_id: 'recorded' });
     expect(transport.updateProject).to.have.been.calledWith(UUID_WS, 'recorded');
     expect(transport.publishProject).to.have.been.calledOnceWithExactly(UUID_WS, 'recorded');

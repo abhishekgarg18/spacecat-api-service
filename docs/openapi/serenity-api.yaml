@@ -2027,15 +2027,31 @@ v2-serenity-projects:
         `operationId`s create two projects. PROPOSED (O5): only a successful create
         is stored; a retry after a failed create (for example 502
         `createNoProjectId`) runs the create again. How long a stored response is
-        kept is open (O5).
+        kept is open (O5). Exception for sub-national creates (LLMO-7548): no project
+        is found again by its location, so a sub-national create that fails, or is
+        interrupted, after Semrush created its project keeps that project on its
+        `operationId` for up to 24 hours. A retry with the same `operationId` and body resumes the
+        recorded project instead of creating another; another body answers 409
+        `idempotencyConflict`.
       - **Name.** Optional and never checked against other names; names may
         repeat. Without a name the server uses `<REGION>-<language>`, or
         `<Brand> <REGION>-<language>` in a workspace that holds projects of other
-        brands. A name that is blank after trimming answers 400 `invalidRequest`
+        brands (for a sub-national location, see the default name below). A name that is blank after trimming answers 400 `invalidRequest`
         with `fieldErrors.name`. The length limit follows Semrush (O6, open).
       - **Location already used by a live project of the brand.** Orgs without
         `serenity_v2`, and every org until P6: 409 `sliceExists`. Orgs on
         `serenity_v2` after P6: created.
+      - **Sub-national location (LLMO-7548).** While the LaunchDarkly flag
+        `FT_LLMO-7548` is on for the organization, the body may send `geoTargetId`
+        (from `GET …/serenity/locations`) instead of `market`; exactly one of the two.
+        A country ID creates the same project as the matching `market`. Any other
+        location creates a sub-national project, named
+        `<COUNTRY>-<first segment of the Semrush name>-<language>` by default (for
+        example `US-Iowa-en`), without starter-prompt generation. A brand that already
+        has a live project on that location and language gets 409 `sliceExists`
+        before the Semrush create (only the location ID check runs first), as for
+        `market`. See
+        `SerenityCreateProjectRequest.geoTargetId`.
       - **Workspace (W6, LLMO-9107).** Orgs on `serenity_v2` may send `workspaceId`
         to create the project in that sub-workspace: it must be in the
         organization's workspace tree and not its root, and the caller needs the
@@ -2072,6 +2088,7 @@ v2-serenity-projects:
           examples:
             withName: { $ref: './examples.yaml#/SerenityCreateProjectRequestWithName' }
             inWorkspace: { $ref: './examples.yaml#/SerenityCreateProjectRequestInWorkspace' }
+            subnational: { $ref: './examples.yaml#/SerenityCreateProjectRequestSubnational' }
     responses:
       '201':
         description: Project created, or the stored response of an earlier create with the same `operationId`.
@@ -2087,6 +2104,12 @@ v2-serenity-projects:
           `invalidRequest` when the caller's IMS user ID (`user_id`, else `sub`, else `email`)
           cannot be resolved,
           before the `operationId` lookup.
+          `geoTargetId` (sub-national markets, LLMO-7548): `invalidRequest` with
+          `fieldErrors.geoTargetId` when `FT_LLMO-7548` is off for the organization, when the
+          body also has `market`, or when it is not a positive integer; `unknownLocation` when the
+          Semrush location search does not know the ID; `locationTypeNotAllowed` when ABV does not
+          offer its location type. All are answered after the `operationId` lookup, before any
+          Semrush write.
           `workspaceId`: `invalidRequest` with `fieldErrors.workspaceId` when the organization
           is not on `serenity_v2` (answered after the organization, brand and capability checks,
           before the `operationId` lookup), or when it is not a UUID (answered after the
@@ -2098,6 +2121,7 @@ v2-serenity-projects:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
             examples:
               workspaceIdRequired: { $ref: './examples.yaml#/SerenityErrorWorkspaceIdRequired' }
+              unknownLocation: { $ref: './examples.yaml#/SerenityErrorUnknownLocation' }
       '401': { $ref: './responses.yaml#/401' }
       '403':
         description: |
@@ -2139,7 +2163,7 @@ v2-serenity-projects:
           `projectIdentityUnavailable` (a live project row of the brand has no valid
           workspace), or `workspaceModelChanged` when the organization left `serenity_v2` while
           the point of no return was being recorded (nothing is created; retry).
-          For every organization, with or without `serenity_v2` (WP 1 P1b): the project row could not be written with its Semrush workspace and Site (no Site resolvable, workspace not a valid id, an existing live row for the slice, or the project held by another brand or workspace); a project this request just created is deleted, an adopted draft is kept. `projectMappingReconciliationRequired` when that outcome is uncertain or the cleanup failed. This route confirms the project row after the create, so it does not use the best-effort write that market create uses for orgs without `serenity_v2`.
+          For every organization, with or without `serenity_v2` (WP 1 P1b): the project row could not be written with its Semrush workspace and Site (no Site resolvable, workspace not a valid id, an existing live row for the slice, or the project held by another brand or workspace); a project this request just created is deleted, an adopted draft is kept. `projectMappingReconciliationRequired` when that outcome is uncertain or the cleanup failed; for a sub-national `geoTargetId` create, a retry with the same `operationId` and body then resumes the kept project, and the message says so. This route confirms the project row after the create, so it does not use the best-effort write that market create uses for orgs without `serenity_v2`.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -2155,7 +2179,7 @@ v2-serenity-projects:
       '500': { $ref: './responses.yaml#/500' }
       '503':
         description: >-
-          For every organization (WP 1 P1b): project mapping storage is unavailable or the project row could not be stored; a project this request just created is deleted. Also when authorization or the organization workspace model cannot be determined. Orgs on `serenity_v2`: `workspaceScopeUnavailable` when the workspace tree of a selected `workspaceId`, or the brand's project workspaces, cannot be read, and `configurationError` when the point of no return of a create in a chosen workspace cannot be recorded (the Semrush project is then not created). Until data-service migration M5 deploys `wrpc_record_serenity_v2_pnr`, the record is skipped and the create proceeds. When the capability store cannot be read: `authorizationUnavailable` with `retryable: true`.
+          For every organization (WP 1 P1b): project mapping storage is unavailable or the project row could not be stored; a project this request just created is deleted. Also when authorization or the organization workspace model cannot be determined. Orgs on `serenity_v2`: `workspaceScopeUnavailable` when the workspace tree of a selected `workspaceId`, or the brand's project workspaces, cannot be read, and `configurationError` when the point of no return of a create in a chosen workspace cannot be recorded (the Semrush project is then not created). Until data-service migration M5 deploys `wrpc_record_serenity_v2_pnr`, the record is skipped and the create proceeds. When the capability store cannot be read: `authorizationUnavailable` with `retryable: true`. When the `operationId` cannot be reserved yet, or a held sub-national create cannot be claimed for its resume: retry with the same `operationId` later; nothing was created or changed.
         headers:
           X-Error:
             $ref: './headers.yaml#/xError'
@@ -3712,6 +3736,84 @@ v2-serenity-org-languages:
         description: Caller lacks access to the organization.
       '404':
         description: Organization not found.
+      '500': { $ref: './responses.yaml#/500' }
+
+v2-serenity-org-locations:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags: [serenity]
+    summary: Search Semrush locations for the market picker (org-level)
+    description: |
+      Sub-national markets (LLMO-7548). Searches the Semrush location search
+      (`GET /v1/locations?q=&filter_engine=google`) with the caller's token, for the market
+      picker of the project create. Org-level like the language catalog, because locations do not
+      depend on the brand. Each item carries the geo target `id` (send it as `geoTargetId` on
+      `POST …/serenity/projects`), the Semrush `name`, the location `type` and the `countryCode`.
+      Items Semrush returns without an ID or a country are left out, because no project can be
+      created for them.
+
+      The results are public reference data: ABV caches them by search text for at most one hour
+      and shares them between callers. Clients should wait until the user stops typing and send at
+      least 2 characters.
+
+      The route exists only while the LaunchDarkly flag `FT_LLMO-7548` is on for the organization
+      (evaluated with the organization context of the LLMO UI); otherwise it answers 404. Org
+      access is enforced. Callers send a session token and an `x-promise-token`: the route calls
+      Semrush with the IMS token exchanged from that promise.
+    operationId: searchSerenityOrgLocations
+    x-implementation-status: active
+    security:
+      - session_token: []
+    parameters:
+      - *workspacePromiseToken
+      - *workspacePromiseAudience
+      - name: q
+        in: query
+        required: true
+        description: Search text, trimmed; 2 to 100 characters.
+        schema:
+          type: string
+          minLength: 2
+          maxLength: 100
+    responses:
+      '200':
+        description: Matching locations, in Semrush's order (at most 20 today).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityLocationListResponse' }
+            examples:
+              iowa: { $ref: './examples.yaml#/SerenityLocationListIowa' }
+      '400':
+        description: |
+          `invalidRequest`: `spaceCatId` is not a UUID, `q` is missing or not 2 to 100
+          characters after trimming, or `x-promise-audience` has a value other than `semrush`.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '401': { $ref: './responses.yaml#/401' }
+      '403':
+        description: Caller lacks access to the organization, or Semrush refused the caller (`forbidden`).
+      '404':
+        description: Organization not found, or `FT_LLMO-7548` is off for the organization.
+      '409':
+        description: Semrush refused the search as a conflict (`conflict`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '502':
+        description: |
+          Semrush returned an error or an answer ABV cannot read (`serenityUpstreamError`). A
+          Semrush 401, 403 or 409 is not mapped to 502: it answers that status.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
 
 v2-serenity-org-prompt-usage:

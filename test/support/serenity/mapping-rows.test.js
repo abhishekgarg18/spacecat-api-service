@@ -17,7 +17,7 @@ import esmock from 'esmock';
 
 import {
   upsertMappingRow, tombstoneMappingRow, tombstoneAllForBrand, linkSiteToLiveRows,
-  linkSiteToRow, projectsForSite, relinkSiteForRows,
+  linkSiteToRow, projectsForSite, relinkSiteForRows, liveSliceHeldByOtherProject,
 } from '../../../src/support/serenity/mapping-rows.js';
 
 const BRAND = 'brand-1';
@@ -755,6 +755,52 @@ describe('serenity mapping-rows', () => {
       expect(log.error).to.have.been.calledOnce;
       expect(log.error.firstCall.args[0]).to.include('SERENITY_MAPPING_ROW_WRITE_FAILED');
       expect(log.error.firstCall.args[1]).to.include({ op: 're-link-site' });
+    });
+  });
+
+  describe('liveSliceHeldByOtherProject (sub-national duplicate check, LLMO-10151)', () => {
+    const liveRows = (answer) => {
+      const query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        is: sinon.stub().returnsThis(),
+        limit: sinon.stub().resolves(answer),
+      };
+      const from = sinon.stub().returns(query);
+      return { query, dataAccess: { services: { postgrestClient: { from } } } };
+    };
+    const SLICE_QUERY = { brandId: BRAND, geoTargetId: 21145, languageCode: 'en' };
+
+    it('reads the live rows of the brand, location and language', async () => {
+      const { query, dataAccess } = liveRows({ data: [], error: null });
+      expect(await liveSliceHeldByOtherProject(dataAccess, SLICE_QUERY)).to.equal(false);
+      expect(dataAccess.services.postgrestClient.from).to.have.been.calledOnceWith('brand_to_semrush_projects');
+      expect(query.eq.args).to.deep.equal([
+        ['brand_id', BRAND], ['semrush_location_id', 21145], ['language', 'en'],
+      ]);
+      expect(query.is).to.have.been.calledOnceWith('deleted_at', null);
+      expect(query.limit).to.have.been.calledOnceWith(2);
+    });
+
+    it('counts another project, but not the excepted one in any letter case', async () => {
+      const own = liveRows({ data: [{ semrush_project_id: 'PROJ-1' }], error: null });
+      expect(await liveSliceHeldByOtherProject(own.dataAccess, { ...SLICE_QUERY, exceptProjectId: 'proj-1' }))
+        .to.equal(false);
+      const other = liveRows({ data: [{ semrush_project_id: 'proj-2' }], error: null });
+      expect(await liveSliceHeldByOtherProject(other.dataAccess, { ...SLICE_QUERY, exceptProjectId: 'proj-1' }))
+        .to.equal(true);
+      expect(await liveSliceHeldByOtherProject(other.dataAccess, SLICE_QUERY)).to.equal(true);
+    });
+
+    it('answers 503 with the cause for a read error or an answer that is not a list', async () => {
+      const cause = { code: '42501', message: 'permission denied' };
+      for (const answer of [{ data: null, error: cause }, { data: { id: 1 }, error: null }]) {
+        // eslint-disable-next-line no-await-in-loop
+        const error = await liveSliceHeldByOtherProject(liveRows(answer).dataAccess, SLICE_QUERY)
+          .catch((e) => e);
+        expect(error.status).to.equal(503);
+        expect(error.cause).to.equal(answer.error);
+      }
     });
   });
 });

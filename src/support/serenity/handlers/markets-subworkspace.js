@@ -66,16 +66,20 @@ import {
   syncCompetitorBenchmarksForProject,
 } from '../competitor-benchmarks.js';
 import { collectAliasNames } from '../brand-aliases.js';
-import { upsertMappingRow, tombstoneMappingRow, ProjectMappingWriteError } from '../mapping-rows.js';
+import {
+  upsertMappingRow, tombstoneMappingRow, ProjectMappingWriteError, liveSliceHeldByOtherProject,
+} from '../mapping-rows.js';
 import { primaryUrlPatchBody } from '../project-provisioning.js';
 import { countLivePrompts } from '../prompt-deletion-records.js';
 import { loadStarterGenerations } from '../starter-generation-status.js';
+import { subnationalProjectBaseName } from '../create-location.js';
 
 import {
   startProjectPublish, publishAttemptBaseline, pollProjectPublished, PUBLISH_OUTCOME,
 } from './publish-status.js';
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 /** @typedef {import('../rest-transport.js').ProjectCreateBody} ProjectCreateBody */
+/** @typedef {import('../create-location.js').SubnationalLocation} SubnationalLocation */
 
 /**
  * Market handlers enumerate projects live in the resolved non-root workspace.
@@ -85,6 +89,12 @@ import {
 // "live" publish states — a slice that already has a published project (a real
 // existing market), vs a leftover draft that a retry should adopt and resume.
 const LIVE_STATES = new Set(['live', 'live_with_unpublished_updates']);
+
+/**
+ * Stable message key of the warning logged when a sub-national create cannot read the mapping
+ * rows before Semrush creates its project (no PostgREST client), so its duplicate check is skipped.
+ */
+export const SUBNATIONAL_SLICE_CHECK_SKIPPED = 'serenity.subnational.sliceCheckSkipped';
 
 /**
  * Best-effort `"geoTargetId#languageCode" → siteId` index built from the brand's
@@ -263,12 +273,26 @@ function dedupeNames(names) {
  * @param {{ geoTargetId: number, locationName: string|undefined }} location - resolved market.
  * @param {string} languageId - upstream language UUID.
  * @param {string[]} [brandAliases]
+ * @param {SubnationalLocation|null} [subnationalLocation] - a sub-national location instead of
+ *   `body.market` (sub-national markets spec, section 7.3).
  * @returns {ProjectCreateBody}
  */
-function buildCreateProjectBody(body, location, languageId, brandAliases = []) {
-  const name = hasText(body?.name)
-    ? String(body.name)
-    : defaultMarketName(body.market, normalizeLanguageCode(body.languageCode));
+function buildCreateProjectBody(
+  body,
+  location,
+  languageId,
+  brandAliases = [],
+  subnationalLocation = null,
+) {
+  const languageCode = normalizeLanguageCode(body.languageCode);
+  let name;
+  if (hasText(body?.name)) {
+    name = String(body.name);
+  } else if (subnationalLocation) {
+    name = subnationalProjectBaseName(subnationalLocation, /** @type {string} */ (languageCode));
+  } else {
+    name = defaultMarketName(body.market, languageCode);
+  }
   // A Semrush project's brand is described by a display name plus the full set
   // of names it is known by (`brand_names`). Brand aliases are brand-level, so
   // every project/market in the brand carries them alongside the primary name.
@@ -287,19 +311,28 @@ function buildCreateProjectBody(body, location, languageId, brandAliases = []) {
     brand_name_display: hasText(body.brandDisplayName) ? body.brandDisplayName : body.brandNames[0],
     brand_names: brandNames,
     domain: body.brandDomain,
-    country_code: body.market.toLowerCase(),
+    // Semrush builds the location from `location_name` and `country_code`; it stores `location_id`
+    // but does not use it (sub-national markets spec, section 4 and D7).
+    country_code: (subnationalLocation ? subnationalLocation.countryCode : body.market)
+      .toLowerCase(),
     location_id: location.geoTargetId,
     location_name: location.locationName,
     language_id: languageId,
   };
 }
 
-function validateCreateBody(body) {
+/**
+ * @param {any} body
+ * @param {{ requireMarket?: boolean }} [options] - `requireMarket: false` when the caller
+ *   supplies a resolved sub-national location instead of `market`.
+ * @returns {string[]}
+ */
+function validateCreateBody(body, { requireMarket = true } = {}) {
   const errors = [];
   if (body?.name !== undefined && body.name !== null && !hasText(body.name)) {
     errors.push('name, when provided, must be a non-empty string');
   }
-  if (!hasText(body?.market) || !/^[A-Za-z]{2}$/.test(body.market)) {
+  if (requireMarket && (!hasText(body?.market) || !/^[A-Za-z]{2}$/.test(body.market))) {
     errors.push('market must be an ISO-2 country code');
   }
   if (normalizeLanguageCode(body?.languageCode) === null) {
@@ -321,14 +354,16 @@ function validateCreateBody(body) {
  * The 400 a create-market body gets before anything is written, or null when it is valid.
  *
  * @param {any} body
+ * @param {SubnationalLocation|null} [subnationalLocation] - when given, it replaces `market`,
+ *   which is then neither required nor resolved.
  * @returns {{ status: 400, body: { error: string, message: string } } | null}
  */
-function createMarketBodyError(body) {
-  const errors = validateCreateBody(body);
+function createMarketBodyError(body, subnationalLocation = null) {
+  const errors = validateCreateBody(body, { requireMarket: !subnationalLocation });
   if (errors.length > 0) {
     return { status: 400, body: { error: 'invalidRequest', message: errors.join('; ') } };
   }
-  if (!resolveLocation(body.market)) {
+  if (!subnationalLocation && !resolveLocation(body.market)) {
     return { status: 400, body: { error: 'unknownMarket', message: `Unknown market '${body.market}'` } };
   }
   return null;
@@ -607,24 +642,47 @@ async function assertCompetitorsTracked(transport, workspaceId, projectId, compe
 }
 
 /**
- * The project a previous attempt recorded, as `{ id }`, or null when no ID was recorded. The
- * caller has confirmed the project exists; one Semrush no longer has (404) now fails the create
- * with a retryable 503 `recordedProjectGone` instead of creating a second project while its row
- * may still be live: the caller's next attempt reconciles the row first. Any other read failure
- * propagates.
+ * The 409 `projectMappingReconciliationRequired` of a create whose project is kept but whose
+ * mapping row is uncertain. A sub-national create is resumed by a retry of the same create (its
+ * project create keeps the project on the `operationId`, D16), so only its message invites that
+ * retry; every other create must not be retried until the row is reconciled.
+ * @param {string} workspaceId
+ * @param {string} projectId
+ * @param {SubnationalLocation|null} subnationalLocation
+ * @returns {ErrorWithStatusCode}
+ */
+function mappingReconciliationRequired(workspaceId, projectId, subnationalLocation) {
+  const next = subnationalLocation
+    ? 'a retry with the same operationId and body resumes this project'
+    : 'do not retry creation';
+  const error = new ErrorWithStatusCode(
+    `Project mapping requires reconciliation for workspace ${workspaceId}, project ${projectId}; ${next}`,
+    409,
+  );
+  error.code = ERROR_CODES.PROJECT_MAPPING_RECONCILIATION_REQUIRED;
+  return error;
+}
+
+/**
+ * The project a previous attempt recorded, as Semrush's read of it (its draft view) with `id`
+ * set to the recorded ID, or null when no ID was recorded. The caller has confirmed the project
+ * exists; one Semrush no longer has (404) now fails the create with a retryable 503
+ * `recordedProjectGone` instead of creating a second project while its row may still be live:
+ * the caller's next attempt reconciles the row first. Any other read failure propagates.
  *
  * @param {SerenityTransport} transport
  * @param {string} workspaceId
  * @param {string|null} recordedProjectId
  * @param {object} log
- * @returns {Promise<{ id: string } | null>}
+ * @returns {Promise<Record<string, any> & { id: string } | null>}
  */
 async function readRecordedProject(transport, workspaceId, recordedProjectId, log) {
   if (typeof recordedProjectId !== 'string' || !hasText(recordedProjectId)) {
     return null;
   }
+  let read;
   try {
-    await transport.getProject(workspaceId, recordedProjectId);
+    read = await transport.getProject(workspaceId, recordedProjectId);
   } catch (e) {
     if (isUpstreamGone(e)) {
       log?.warn?.('handleCreateMarketSubworkspace: recorded project no longer exists', {
@@ -632,12 +690,12 @@ async function readRecordedProject(transport, workspaceId, recordedProjectId, lo
       });
       throw Object.assign(
         new ErrorWithStatusCode('The recorded project no longer exists', 503),
-        { code: 'recordedProjectGone' },
+        { code: ERROR_CODES.RECORDED_PROJECT_GONE },
       );
     }
     throw e;
   }
-  return { id: recordedProjectId };
+  return { ...(read && typeof read === 'object' ? read : {}), id: recordedProjectId };
 }
 
 /**
@@ -741,16 +799,19 @@ async function readRecordedProject(transport, workspaceId, recordedProjectId, lo
  *   and the location is free, right before the Semrush project is created or a leftover draft is
  *   adopted, so a caller can record what must precede that write (WP 1 W6: the point of no
  *   return of a create in a chosen workspace).
- * @param {(projectId: string) => Promise<void>} [options.onProjectCreated] - awaited once the
- *   Semrush project exists (created or adopted), before anything else can fail, so a caller can
- *   record that a retry must not create another (WP 1 project create, LLMO-9084).
+ * @param {(projectId: string, project: any) => Promise<void>} [options.onProjectCreated] - awaited
+ *   once the Semrush project exists (created or adopted), before anything else can fail, so a
+ *   caller can record that a retry must not create another (WP 1 project create, LLMO-9084). It
+ *   also gets Semrush's answer to the create (for an adopted or resumed project, what was read
+ *   of it).
  * @param {boolean} [options.adoptByLocation=true] - look up a project of the workspace on this
  *   location and language: a live one answers 409 `sliceExists`, a draft one is adopted. Off
  *   (the configured create of the project wizard, LLMO-9107 U6), no project is looked up by
  *   location: `resumeProjectId` is resumed when given, else a new project is created.
- * @param {string|null} [options.resumeProjectId=null] - with `adoptByLocation` off, the project a
- *   previous attempt recorded, which the caller has confirmed exists; null creates a new one. A
- *   recorded project Semrush answers 404 for fails with a retryable 503 `recordedProjectGone`.
+ * @param {string|null} [options.resumeProjectId=null] - with `adoptByLocation` off, or for a
+ *   sub-national location (never looked up by location), the project a previous attempt
+ *   recorded, which the caller has confirmed exists; null creates a new one. A recorded project
+ *   Semrush answers 404 for fails with a retryable 503 `recordedProjectGone`.
  * @param {(target: { workspaceId: string, projectId: string }) => Promise<any>}
  *   [options.stagePrompts] - awaited where generated prompts are attached, after the models and
  *   before the own-brand benchmark, to stage the caller's prompts in the project (unpublished).
@@ -767,6 +828,13 @@ async function readRecordedProject(transport, workspaceId, recordedProjectId, lo
  *   longer be rolled back: after its strict mapping row is written, or right after
  *   `onProjectCreated` when the row is not strict (no row, or the best-effort row written after
  *   publish). A later failure still leaves the market in place.
+ * @param {SubnationalLocation|null} [options.subnationalLocation=null] - a sub-national location
+ *   resolved by `resolveCreateLocation` (sub-national markets spec, section 7.3). It replaces
+ *   `body.market`: Semrush gets its country code and exact name, the mapping row its geo target
+ *   ID, and competitors are filtered by its country (D2). No project is looked up by location
+ *   (D16), so a create never adopts a draft by location; a brand that already has a live project
+ *   on this location and language (its mapping rows) answers 409 `sliceExists` before any Semrush
+ *   write.
  */
 export async function handleCreateMarketSubworkspace(
   transport,
@@ -806,9 +874,10 @@ export async function handleCreateMarketSubworkspace(
     stepObserver = undefined,
     publishPoll = undefined,
     onMappingWritten = undefined,
+    subnationalLocation = null,
   } = {},
 ) {
-  const invalid = createMarketBodyError(body);
+  const invalid = createMarketBodyError(body, subnationalLocation);
   if (invalid) {
     return invalid;
   }
@@ -827,10 +896,43 @@ export async function handleCreateMarketSubworkspace(
     throw new ErrorWithStatusCode('Project Site could not be resolved', 409);
   }
   // createMarketBodyError has already refused an unknown market.
-  const location = /** @type {NonNullable<ReturnType<typeof resolveLocation>>} */ (
-    resolveLocation(body.market)
-  );
+  const location = subnationalLocation
+    ? {
+      geoTargetId: subnationalLocation.geoTargetId,
+      locationName: subnationalLocation.locationName,
+    }
+    : /** @type {NonNullable<ReturnType<typeof resolveLocation>>} */ (
+      resolveLocation(body.market)
+    );
+  // The country the project's competitors and generated topics are for.
+  const market = subnationalLocation ? subnationalLocation.countryCode : body.market;
   const languageCode = normalizeLanguageCode(body.languageCode);
+  // A sub-national project is never found by its location (D16), so a second one on the same
+  // location and language is refused here, before any Semrush write, as the `market` path refuses
+  // it with `sliceExists`: the mapping rows allow one live project per location and language.
+  const checksSubnationalSlice = Boolean(subnationalLocation
+    && dataAccess?.services?.postgrestClient?.from);
+  if (subnationalLocation && !checksSubnationalSlice) {
+    // Only without strict rows (a strict caller, such as the project create E3, was refused with
+    // 503 above): the mapping write then handles a duplicate as on the `market` path.
+    log?.warn?.(SUBNATIONAL_SLICE_CHECK_SKIPPED, {
+      brandId: brand.getId(), geoTargetId: subnationalLocation.geoTargetId, languageCode,
+    });
+  }
+  if (checksSubnationalSlice && await liveSliceHeldByOtherProject(dataAccess, {
+    brandId: brand.getId(),
+    geoTargetId: /** @type {SubnationalLocation} */ (subnationalLocation).geoTargetId,
+    languageCode,
+    exceptProjectId: resumeProjectId,
+  })) {
+    return {
+      status: 409,
+      body: {
+        error: 'sliceExists',
+        message: 'Brand already has a live project for this location and language',
+      },
+    };
+  }
 
   // The same market-agnostic name set feeds brand_names, prompt-classification
   // needles, and the own-brand benchmark's brand_aliases. `brandAliases` may be
@@ -919,7 +1021,9 @@ export async function handleCreateMarketSubworkspace(
     throw new ErrorWithStatusCode('Project workspace could not be resolved', 409);
   }
 
-  const existing = adoptByLocation
+  // A sub-national project is never found by its location and language (D16).
+  const lookUpByLocation = adoptByLocation && !subnationalLocation;
+  const existing = lookUpByLocation
     ? await resolveProject(
       transport,
       workspaceId,
@@ -929,8 +1033,9 @@ export async function handleCreateMarketSubworkspace(
     )
     : await readRecordedProject(transport, workspaceId, resumeProjectId, log);
   let projectId;
+  let project;
   if (existing) {
-    if (adoptByLocation && LIVE_STATES.has(mapPublishStatus(existing.publish_status))
+    if (lookUpByLocation && LIVE_STATES.has(mapPublishStatus(existing.publish_status))
       && !(confirmPublish && mapPublishStatus(existing.publish_status) === 'live_with_unpublished_updates')) {
       let publishStatus = null;
       let alreadyLive = false;
@@ -965,6 +1070,7 @@ export async function handleCreateMarketSubworkspace(
       await beforeProjectWrite();
     }
     projectId = existing.id;
+    project = existing;
   } else {
     await stepObserver?.start('createProject');
     const languageId = await resolveLanguageId(transport, languageCode, log);
@@ -976,15 +1082,16 @@ export async function handleCreateMarketSubworkspace(
     }
     const createResp = await transport.createProject(
       workspaceId,
-      buildCreateProjectBody(body, location, languageId, aliasNames),
+      buildCreateProjectBody(body, location, languageId, aliasNames, subnationalLocation),
     );
     projectId = String(createResp?.id || '');
     if (!hasText(projectId)) {
       return { status: 502, body: { error: 'createNoProjectId', message: 'Upstream createProject returned no id' } };
     }
+    project = createResp;
   }
   if (onProjectCreated) {
-    await onProjectCreated(projectId);
+    await onProjectCreated(projectId, project);
   }
   stepObserver?.done('createProject', { projectId, resumed: !!existing });
 
@@ -1035,24 +1142,14 @@ export async function handleCreateMarketSubworkspace(
           log?.error?.('SERENITY_MAPPING_ROW_WRITE_FAILED: draft cleanup failed', {
             brandId: brand.getId(), workspaceId, projectId, status: cleanupError?.status,
           });
-          const held = new ErrorWithStatusCode(
-            `Project mapping requires reconciliation for workspace ${workspaceId}, project ${projectId}; do not retry creation`,
-            409,
-          );
-          held.code = 'projectMappingReconciliationRequired';
-          throw held;
+          throw mappingReconciliationRequired(workspaceId, projectId, subnationalLocation);
         }
         throw error;
       }
       log?.error?.('SERENITY_MAPPING_ROW_WRITE_FAILED: mapping acknowledgement uncertain; draft retained', {
         brandId: brand.getId(), workspaceId, projectId,
       });
-      const held = new ErrorWithStatusCode(
-        `Project mapping requires reconciliation for workspace ${workspaceId}, project ${projectId}; do not retry creation`,
-        409,
-      );
-      held.code = 'projectMappingReconciliationRequired';
-      throw held;
+      throw mappingReconciliationRequired(workspaceId, projectId, subnationalLocation);
     }
     // Outside the try: the mapping is committed, so nothing below deletes the project.
     if (onMappingWritten) {
@@ -1136,7 +1233,7 @@ export async function handleCreateMarketSubworkspace(
       projectId,
       {
         domain: body.brandDomain,
-        country: body.market,
+        country: market,
         topicCap,
         provisioned,
         // Branded classification needles: the brand's own name(s) + the
@@ -1276,7 +1373,7 @@ export async function handleCreateMarketSubworkspace(
       projectId,
       competitors,
       [],
-      body.market,
+      market,
       log,
       reservedIdentities,
     );
@@ -1364,7 +1461,7 @@ export async function handleCreateMarketSubworkspace(
           orgId,
           brandId: brand.getId(),
           workspaceId,
-          market: `${body.market}/${languageCode}`,
+          market: `${market}/${languageCode}`,
           caseType: 'brandCarveExhausted',
           dimension: 'prompts',
         }, env, log);

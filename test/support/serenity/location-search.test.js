@@ -18,6 +18,8 @@ import sinonChai from 'sinon-chai';
 import {
   clearLocationSearchCache,
   findExactLocation,
+  findLocationById,
+  isAllowedLocationType,
   LOCATION_CACHE_MAX_ENTRIES,
   LOCATION_CACHE_TTL_MS,
   searchLocations,
@@ -30,6 +32,17 @@ use(sinonChai);
 const IOWA = {
   id: 21145, name: 'Iowa, United States', type: 'State', country_code: 'us',
 };
+
+/** The answer shape of the live Semrush location search (captured 2026-11-20). */
+const liveAnswer = (...locations) => ({
+  status: 'SUCCESS',
+  action: 'get_locations',
+  result: {
+    locations: locations.map((location) => ({
+      ...location, __weight: 1, languages: [], volume_types: [],
+    })),
+  },
+});
 
 describe('location-search', () => {
   let sandbox;
@@ -52,15 +65,14 @@ describe('location-search', () => {
       expect(transport.searchLocations).to.have.been.calledOnceWithExactly({ q: 'Iowa, United States' });
     });
 
-    it('accepts wrapped bodies and drops items without a name', async () => {
-      const bodies = [
-        { items: [IOWA] }, { data: [IOWA] }, { locations: [IOWA] },
-      ];
-      for (const [i, body] of bodies.entries()) {
-        const transport = { searchLocations: sandbox.stub().resolves(body) };
-        // eslint-disable-next-line no-await-in-loop
-        expect(await searchLocations(transport, `q${i}`)).to.have.length(1);
-      }
+    it('reads the items of the live Semrush answer, wrapped in result.locations', async () => {
+      const transport = { searchLocations: sandbox.stub().resolves(liveAnswer(IOWA)) };
+      expect(await searchLocations(transport, 'Iowa')).to.deep.equal([{
+        id: 21145, name: 'Iowa, United States', type: 'state', countryCode: 'US',
+      }]);
+    });
+
+    it('drops items without a name', async () => {
       const odd = {
         searchLocations: sandbox.stub().resolves([
           null, 'x', { name: '  ' }, {
@@ -81,7 +93,12 @@ describe('location-search', () => {
     });
 
     it('rejects an unrecognized body as an upstream error and does not cache it', async () => {
-      for (const body of [null, 'text', { other: [] }]) {
+      // Only the live shape and a bare array are answers: a top-level list, even an empty one,
+      // is not cached as "no locations".
+      for (const body of [
+        null, 'text', { other: [] }, { items: [IOWA] }, { data: [] }, { locations: [IOWA] },
+        { status: 'ERROR', result: {} },
+      ]) {
         const transport = { searchLocations: sandbox.stub().resolves(body) };
         // eslint-disable-next-line no-await-in-loop
         await expect(searchLocations(transport, 'Iowa')).to.be.rejectedWith(SerenityTransportError)
@@ -166,6 +183,22 @@ describe('location-search', () => {
       expect(await searchLocations(transport, 'Iowa')).to.have.length(1);
     });
 
+    it('evicts the least recently used entry when the cache is full', async () => {
+      const transport = { searchLocations: sandbox.stub().resolves([]) };
+      for (let i = 0; i < LOCATION_CACHE_MAX_ENTRIES; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await searchLocations(transport, `q${i}`);
+      }
+      // A hit on the oldest entry makes it the newest, so the next insert evicts q1 instead.
+      await searchLocations(transport, 'q0');
+      await searchLocations(transport, 'new');
+      expect(transport.searchLocations).to.have.callCount(LOCATION_CACHE_MAX_ENTRIES + 1);
+      await searchLocations(transport, 'q0');
+      expect(transport.searchLocations).to.have.callCount(LOCATION_CACHE_MAX_ENTRIES + 1);
+      await searchLocations(transport, 'q1');
+      expect(transport.searchLocations).to.have.callCount(LOCATION_CACHE_MAX_ENTRIES + 2);
+    });
+
     it('evicts the oldest entry when the cache is full', async () => {
       const transport = { searchLocations: sandbox.stub().resolves([]) };
       for (let i = 0; i < LOCATION_CACHE_MAX_ENTRIES + 1; i += 1) {
@@ -176,6 +209,82 @@ describe('location-search', () => {
       expect(transport.searchLocations).to.have.callCount(LOCATION_CACHE_MAX_ENTRIES + 1);
       await searchLocations(transport, 'q0');
       expect(transport.searchLocations).to.have.callCount(LOCATION_CACHE_MAX_ENTRIES + 2);
+    });
+  });
+
+  describe('findLocationById', () => {
+    const ZIP = {
+      id: 9017953, name: '50309, Iowa, United States', type: 'postal code', country_code: 'us',
+    };
+    const UNITED_STATES = {
+      id: 2840, name: 'United States', type: 'country', country_code: 'us',
+    };
+
+    it('takes the requested location among its parents, asks by ID and caches by ID', async () => {
+      const transport = {
+        searchLocations: sandbox.stub().resolves(liveAnswer(ZIP, { ...IOWA, type: 'region' }, UNITED_STATES)),
+      };
+      const expected = {
+        id: 9017953, name: '50309, Iowa, United States', type: 'postal code', countryCode: 'US',
+      };
+      expect(await findLocationById(transport, 9017953)).to.deep.equal(expected);
+      expect(await findLocationById(transport, 9017953)).to.deep.equal(expected);
+      expect(transport.searchLocations).to.have.been.calledOnceWithExactly({ id: 9017953 });
+      // A text search for the same digits is a different cache entry.
+      await searchLocations(transport, '9017953');
+      expect(transport.searchLocations).to.have.been.calledTwice;
+    });
+
+    it('is null when Semrush answers 400 (an unknown ID), logged, or lists no item with the ID', async () => {
+      const answer = { status: 'ERROR', code: 400, message: 'Bad Request' };
+      const unknown = {
+        searchLocations: sandbox.stub().rejects(new SerenityTransportError(400, 'Bad Request', answer)),
+      };
+      const log = { warn: sandbox.stub() };
+      expect(await findLocationById(unknown, 21999, { log })).to.equal(null);
+      expect(log.warn).to.have.been.calledOnceWith(
+        'serenity location search: Semrush refused the location ID',
+        { id: 21999, status: 400, semrush: '400 Bad Request' },
+      );
+      // Raw text is cut to 200 characters; an empty body logs nothing from Semrush; parts that
+      // are not text or numbers are left out.
+      for (const [body, logged] of [
+        ['x'.repeat(500), 'x'.repeat(200)], [null, ''], [{ code: { nested: 1 }, message: 'Bad' }, 'Bad'],
+      ]) {
+        const raw = {
+          searchLocations: sandbox.stub().rejects(new SerenityTransportError(400, 'Bad Request', body)),
+        };
+        const rawLog = { warn: sandbox.stub() };
+        // eslint-disable-next-line no-await-in-loop
+        expect(await findLocationById(raw, 21998, { log: rawLog })).to.equal(null);
+        expect(rawLog.warn.firstCall.args[1].semrush).to.equal(logged);
+      }
+      expect(await findLocationById(unknown, 21999)).to.equal(null);
+      expect(unknown.searchLocations).to.have.been.calledTwice;
+      const parentsOnly = { searchLocations: sandbox.stub().resolves(liveAnswer(UNITED_STATES)) };
+      expect(await findLocationById(parentsOnly, 21145)).to.equal(null);
+    });
+
+    it('propagates every other Semrush failure', async () => {
+      const transport = {
+        searchLocations: sandbox.stub().rejects(new SerenityTransportError(503, 'down')),
+      };
+      await expect(findLocationById(transport, 21145)).to.be.rejectedWith(SerenityTransportError)
+        .and.eventually.have.property('status', 503);
+    });
+  });
+
+  describe('isAllowedLocationType', () => {
+    it('allows every type, also none, by default (D1)', () => {
+      expect(['state', 'postal code', 'country', null].every((type) => isAllowedLocationType(type)))
+        .to.equal(true);
+    });
+
+    it('allows only the listed types when restricted', () => {
+      const allowed = ['state', 'region'];
+      expect(isAllowedLocationType('region', allowed)).to.equal(true);
+      expect(isAllowedLocationType('city', allowed)).to.equal(false);
+      expect(isAllowedLocationType(null, allowed)).to.equal(false);
     });
   });
 

@@ -664,6 +664,20 @@ const FIXTURES = {
       items: [{ id: 'lang-en', name: 'English', code: 'en' }],
     },
   },
+  searchSerenityOrgLocations: {
+    expectedStatus: 200,
+    controllerMethod: 'searchOrgLocations',
+    handlerName: 'searchLocations',
+    query: { q: 'Iowa' },
+    handlerResult: [
+      {
+        id: 21145, name: 'Iowa, United States', type: 'state', countryCode: 'US',
+      },
+      {
+        id: 9018253, name: '51111, Iowa, United States', type: 'postal code', countryCode: 'US',
+      },
+    ],
+  },
   getSerenityOrgPromptUsage: {
     expectedStatus: 200,
     controllerMethod: 'getOrgPromptUsage',
@@ -2038,6 +2052,7 @@ const SERENITY_HANDLER_NAMES = [
   'decommissionBrandWorkspace',
   'listGlobalModelCatalog',
   'listLanguageCatalog',
+  'searchLocations',
   'getOrgPromptUsage',
 ];
 
@@ -2409,6 +2424,12 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         '../../src/support/serenity/handlers/markets.js': {
           listGlobalModelCatalog: serenityHandlerForwarders.listGlobalModelCatalog,
           listLanguageCatalog: serenityHandlerForwarders.listLanguageCatalog,
+        },
+        '../../src/support/serenity/location-search.js': {
+          searchLocations: serenityHandlerForwarders.searchLocations,
+        },
+        '../../src/support/serenity/subnational-markets-flag.js': {
+          isSubnationalMarketsEnabled: () => Promise.resolve(true),
         },
         '../../src/support/serenity/handlers/tags.js': {
           handleCreateTagSubworkspace: serenityHandlerForwarders.handleCreateTag,

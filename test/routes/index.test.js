@@ -1295,6 +1295,7 @@ describe('getRouteHandlers', () => {
       'POST /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors',
       'DELETE /v2/orgs/:spaceCatId/serenity/position-tracking/workspaces/:workspaceId/projects/:projectId/targets/:targetId/competitors',
       'GET /v2/orgs/:spaceCatId/serenity/languages',
+      'GET /v2/orgs/:spaceCatId/serenity/locations',
       'GET /v2/orgs/:spaceCatId/serenity/prompt-usage',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/deactivate',

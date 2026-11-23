@@ -144,7 +144,10 @@ import {
   normalizeGeoTargetId,
   normalizeLanguageCode,
 } from '../support/serenity/validation.js';
-import { resolveProject } from '../support/serenity/subworkspace-projects.js';
+import { LOCATION_KIND, liveOf, resolveProject } from '../support/serenity/subworkspace-projects.js';
+import { isAllowedLocationType, searchLocations } from '../support/serenity/location-search.js';
+import { resolveCreateLocation } from '../support/serenity/create-location.js';
+import { isSubnationalMarketsEnabled } from '../support/serenity/subnational-markets-flag.js';
 import { ensureSubworkspace, decommissionBrandWorkspace } from '../support/serenity/workspace-lifecycle.js';
 import {
   isSerenityActiveForBrand,
@@ -242,6 +245,7 @@ import {
   readProjectAddressing,
   recordProjectSiteAndWorkspace,
   releaseCreateProjectOperation,
+  holdCreateProjectOperation,
   toProjectDto,
   updateProjectSite,
   workspaceHoldsOtherBrands,
@@ -944,6 +948,11 @@ function deactivateDeletionHooks({
 let warnedNonImsAuth = false;
 
 /** @typedef {import('../support/serenity/handlers/projects.js').StoredOperation} StoredOperation */
+/**
+ * One project create attempt: the project of a held sub-national create it resumes, and whether
+ * its body resolved to a sub-national location (which decides whether a failure is held).
+ * @typedef {{ resumeProjectId?: string, subnational: boolean }} CreateAttempt
+ */
 
 /**
  * A successful `authorize` result on the project routes.
@@ -981,6 +990,40 @@ function jobMatchesProject(job, organization, spaceCatId, brandUuid, projectRow)
     && metadata.brandId === brandUuid
     && typeof metadata.projectId === 'string'
     && metadata.projectId.toLowerCase() === String(projectRow.semrush_project_id).toLowerCase();
+}
+
+/** Shortest and longest search text of the location route (sub-national markets). */
+const LOCATION_QUERY_MIN = 2;
+const LOCATION_QUERY_MAX = 100;
+
+/**
+ * Does a project create body address its location by `geoTargetId` (sub-national markets)? A
+ * `null`, like an absent field, leaves a `market` body as it is.
+ * @param {Record<string, unknown>} body
+ * @returns {boolean}
+ */
+function hasGeoTargetId(body) {
+  return body.geoTargetId !== undefined && body.geoTargetId !== null;
+}
+
+/**
+ * The `live` object from Semrush's answer to a project create (sub-national markets spec,
+ * section 7.3), or null when that answer lacks the location name, the country or the language.
+ * The create knows the kind: sub-national for a resolved sub-national location, else country.
+ * @param {any} project - the create answer, or what was read of an adopted or resumed project.
+ * @param {import('../support/serenity/create-location.js').SubnationalLocation|null}
+ *   subnationalLocation
+ * @returns {ReturnType<typeof liveOf>|null}
+ */
+function liveFromCreateAnswer(project, subnationalLocation) {
+  if (!project) {
+    return null;
+  }
+  const live = liveOf(
+    project,
+    subnationalLocation ? LOCATION_KIND.SUBNATIONAL : LOCATION_KIND.COUNTRY,
+  );
+  return live.locationName && live.countryCode && live.languageCode ? live : null;
 }
 
 function SerenityController(context, log, env) {
@@ -2874,6 +2917,75 @@ function SerenityController(context, log, env) {
   };
 
   /**
+   * Is `FT_LLMO-7548` (sub-national markets, spec D6) on for the path organization? Off on any
+   * LaunchDarkly failure.
+   * @param {any} ctx
+   * @param {any} organization - the path organization.
+   * @returns {Promise<boolean>}
+   */
+  const subnationalMarketsEnabled = (ctx, organization) => isSubnationalMarketsEnabled(
+    { env: ctx.env || env, log },
+    { organizationId: ctx.params.spaceCatId, imsOrgId: organization?.getImsOrgId?.() },
+  );
+
+  /**
+   * GET /v2/orgs/:spaceCatId/serenity/locations?q= — the Semrush location search for the market
+   * picker (sub-national markets spec, section 7.3). Org-level like the language catalog: the
+   * locations do not depend on the brand. Answers 404 while `FT_LLMO-7548` is off for the
+   * organization, because the route does not exist for it. Results are cached for one hour
+   * (`location-search.js`); items Semrush gives without an ID or a country are left out, because
+   * no project can be created for them.
+   */
+  const searchOrgLocations = async (ctx) => {
+    try {
+      const imsToken = await resolveSemrushImsToken(ctx);
+      const spaceCatId = ctx?.params?.spaceCatId;
+      if (!isValidUUID(spaceCatId)) {
+        return createResponse(
+          { error: 'invalidRequest', message: 'spaceCatId must be a UUID' },
+          400,
+        );
+      }
+      const Organization = ctx?.dataAccess?.Organization;
+      if (!Organization || typeof Organization.findById !== 'function') {
+        return internalServerError('Organization data-access not available');
+      }
+      const organization = await Organization.findById(spaceCatId);
+      if (!organization) {
+        return notFound(`Organization not found: ${spaceCatId}`);
+      }
+      const accessControl = AccessControlUtil.fromContext(ctx);
+      if (!await accessControl.hasAccess(organization)) {
+        return forbidden('User does not have access to this organization');
+      }
+      if (!await subnationalMarketsEnabled(ctx, organization)) {
+        return notFound('Not found');
+      }
+      const { q: rawQuery } = extractQuery(ctx);
+      const q = typeof rawQuery === 'string' ? rawQuery.trim() : '';
+      if (q.length < LOCATION_QUERY_MIN || q.length > LOCATION_QUERY_MAX) {
+        return createResponse({
+          error: ERROR_CODES.INVALID_REQUEST,
+          message: `q must have ${LOCATION_QUERY_MIN} to ${LOCATION_QUERY_MAX} characters`,
+        }, 400);
+      }
+      const transport = await buildTransport(ctx, imsToken);
+      const items = (await searchLocations(transport, q))
+        .filter((item) => item.id !== null && item.countryCode !== null
+          && isAllowedLocationType(item.type))
+        .map(({
+          id, name, type, countryCode,
+        }) => ({
+          id, name, type, countryCode,
+        }));
+      return createResponse({ items }, 200);
+    } catch (e) {
+      // Org-level route: no authorize()/workspace resolution here.
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+
+  /**
    * GET /v2/orgs/:spaceCatId/serenity/prompt-usage — the customer's configured
    * prompt total across ALL active, serenity-enabled brands (Prompt Library
    * "All brands total").
@@ -3941,10 +4053,21 @@ function SerenityController(context, log, env) {
    * @param {number} writeDeadline
    * @param {StoredOperation} operation - the reserved receipt, checkpointed once the project
    *   exists.
+   * @param {CreateAttempt} [attempt] - in: the Semrush project of a held failed sub-national
+   *   create with the same `operationId` ({@link beginCreateProjectOperation}), which is resumed,
+   *   not created again; out: whether the body resolved to a sub-national location.
    * @returns {Promise<{created: Record<string, unknown>, status: number}
    *   | {response: Response}>}
    */
-  async function createProjectOnce(ctx, auth, requestBody, writeDeadline, operation) {
+  async function createProjectOnce(
+    ctx,
+    auth,
+    requestBody,
+    writeDeadline,
+    operation,
+    attempt = { subnational: false },
+  ) {
+    const { resumeProjectId } = attempt;
     const { spaceCatId } = ctx.params;
     const { postgrestClient } = ctx.dataAccess.services;
     const { workspaceId: selectedWorkspaceId, ...createBody } = requestBody;
@@ -3955,6 +4078,26 @@ function SerenityController(context, log, env) {
     if (selectedWorkspaceId !== undefined
       && (typeof selectedWorkspaceId !== 'string' || !isValidUUID(selectedWorkspaceId))) {
       return { response: fieldErrorResponse('workspaceId', 'workspaceId must be a UUID') };
+    }
+    // Sub-national markets (spec section 7.3): `geoTargetId` instead of `market`, only while
+    // FT_LLMO-7548 is on for the organization. The `market` body does not change.
+    const byGeoTargetId = hasGeoTargetId(createBody);
+    if (byGeoTargetId) {
+      if (!await subnationalMarketsEnabled(ctx, auth.organization)) {
+        return {
+          response: fieldErrorResponse('geoTargetId', 'geoTargetId is not available for this organization'),
+        };
+      }
+      if (createBody.market !== undefined) {
+        return {
+          response: fieldErrorResponse('geoTargetId', 'Send exactly one of market or geoTargetId'),
+        };
+      }
+      if (!Number.isSafeInteger(createBody.geoTargetId) || createBody.geoTargetId < 1) {
+        return {
+          response: fieldErrorResponse('geoTargetId', 'geoTargetId must be a positive integer'),
+        };
+      }
     }
     // O7: the project's Site must resolve before Semrush is called.
     let siteId;
@@ -4024,6 +4167,32 @@ function SerenityController(context, log, env) {
     } else {
       transport = await buildTransport(ctx, imsToken);
     }
+    // A country resolves to its ISO-2 market, so its create is the `market` create; any other
+    // location is created as itself. A Semrush failure here creates nothing.
+    let locationBody = createBody;
+    /** @type {import('../support/serenity/create-location.js').SubnationalLocation|null} */
+    let subnationalLocation = null;
+    if (byGeoTargetId) {
+      const resolved = await resolveCreateLocation(transport, createBody.geoTargetId, { log });
+      if ('error' in resolved) {
+        return { response: createResponse(resolved.error.body, resolved.error.status) };
+      }
+      const rest = { ...createBody };
+      delete rest.geoTargetId;
+      if (resolved.location.kind === 'country') {
+        locationBody = { ...rest, market: resolved.location.market };
+      } else {
+        const {
+          geoTargetId, locationName, countryCode, type,
+        } = resolved.location;
+        locationBody = rest;
+        subnationalLocation = {
+          geoTargetId, locationName, countryCode, type,
+        };
+        // eslint-disable-next-line no-param-reassign -- reported to the caller's failure handling
+        attempt.subnational = true;
+      }
+    }
     const shared = await workspaceHoldsOtherBrands(
       postgrestClient,
       target.workspaceId,
@@ -4031,17 +4200,20 @@ function SerenityController(context, log, env) {
       log,
     );
     const name = createBody.name ?? defaultProjectName({
-      market: createBody.market,
+      market: locationBody.market,
       languageCode: createBody.languageCode,
       brandName: target.brandName,
       shared,
+      subnationalLocation,
     }) ?? undefined;
     const effectiveBody = {
-      ...createBody,
+      ...locationBody,
       siteId,
       ...(name === undefined ? {} : { name }),
     };
     let checkpointed;
+    /** Semrush's answer to the create, or what was read of an adopted or resumed project. */
+    let createdProject;
     const result = await runCreateMarket({
       ctx: { ...ctx, data: effectiveBody },
       auth: target,
@@ -4053,11 +4225,19 @@ function SerenityController(context, log, env) {
       // before publish; a just-created project is deleted on refusal) for every org.
       requireCompleteRow: true,
       ...(beforeProjectWrite ? { beforeProjectWrite } : {}),
+      ...(subnationalLocation ? { subnationalLocation } : {}),
+      // A held sub-national create resumes its project instead of creating another.
+      ...(resumeProjectId ? { resumeProjectId } : {}),
       // Recorded as soon as Semrush returns the project, before the rest of the create can
-      // fail, so a retry after an interruption never creates a second one.
-      onProjectCreated: async (projectId) => {
+      // fail, so a retry after an interruption never creates a second one. A sub-national
+      // project is never found again by its location, so its receipt is held from here and that
+      // retry resumes it.
+      onProjectCreated: async (projectId, project) => {
         checkpointed = String(projectId);
-        await checkpointCreateProjectOperation(operation, checkpointed, log);
+        createdProject = project;
+        await checkpointCreateProjectOperation(operation, checkpointed, log, {
+          held: attempt.subnational, organizationId: spaceCatId, brandId: target.brandUuid,
+        });
       },
       // Stamped once the project can no longer be rolled back, so a later failure keeps it.
       onMappingWritten: () => stampSerenitySection(
@@ -4072,7 +4252,9 @@ function SerenityController(context, log, env) {
     const created = /** @type {any} */ (result.body);
     const semrushProjectId = String(created.projectId);
     if (checkpointed !== semrushProjectId) {
-      await checkpointCreateProjectOperation(operation, semrushProjectId, log);
+      await checkpointCreateProjectOperation(operation, semrushProjectId, log, {
+        held: attempt.subnational, organizationId: spaceCatId, brandId: target.brandUuid,
+      });
     }
     let row;
     try {
@@ -4094,10 +4276,15 @@ function SerenityController(context, log, env) {
     const dto = await readProjectDto(ctx, target, transport, row, {
       fallbackName: name, tolerateListing: true,
     });
+    // When the read after the create gives no `live`, Semrush's create answer can (sub-national
+    // markets spec, section 7.3). Without either, the 201 has no `live`; the next read fills it.
+    const live = dto.live === undefined
+      ? liveFromCreateAnswer(createdProject, subnationalLocation) : null;
     return {
       status: 201,
       created: {
         ...dto,
+        ...(live ? { live } : {}),
         ...(created.publishPending ? { publishPending: true } : {}),
         ...(created.promptGeneration?.jobId ? {
           promptGeneration: {
@@ -4114,12 +4301,39 @@ function SerenityController(context, log, env) {
    * E3 POST …/serenity/projects — creates a project through the market-create flow, keyed by
    * the client's `operationId` (scoped to the organization, the brand and the caller's IMS
    * `user_id`). Only a successful create is stored for replay; a retry after a failure creates
-   * again (O5). The Site and the workspace are resolved before any Semrush call and recorded on
-   * the project row; a create without both is refused (O7).
+   * again (O5). Exception: a sub-national `geoTargetId` create that fails, or is interrupted,
+   * after Semrush created its project keeps that project on its receipt (held), and a retry with
+   * the same `operationId` and body resumes it instead of creating another (D16). The Site and the
+   * workspace are resolved before any Semrush call and recorded on the project row; a create
+   * without both is refused (O7).
    */
   const createProject = async (ctx) => {
     let auth;
     let operation;
+    /** @type {CreateAttempt} */
+    const attempt = { subnational: false };
+    /**
+     * Ends a failed create. A sub-national create, or the resume of a held one, keeps a receipt
+     * that recorded its Semrush project, so its retry resumes that project: a sub-national project
+     * is never found again by its location (D16). The receipt is released (O5), as before, for
+     * every other create, for a project Semrush no longer has, and for a fresh create whose
+     * mapping write was refused, because the create then deleted its new project. A resume that
+     * another project's location refuses (409 `sliceExists`) stays held on purpose: the receipt
+     * keeps its draft, which the hold log names, and a retry resumes it once the location is free.
+     * @param {unknown} [error]
+     */
+    const endFailedCreate = (error) => {
+      const e = /** @type {any} */ (error);
+      // A ProjectMappingWriteError whose write was refused: the create deleted its new project.
+      const projectDeleted = e?.writeRejected === true && !attempt.resumeProjectId;
+      const hold = (attempt.subnational || Boolean(attempt.resumeProjectId))
+        && e?.code !== ERROR_CODES.RECORDED_PROJECT_GONE && !projectDeleted;
+      return hold
+        ? holdCreateProjectOperation(operation, log, {
+          organizationId: ctx.params.spaceCatId, brandId: auth?.brandUuid ?? null,
+        })
+        : releaseCreateProjectOperation(operation, log);
+    };
     try {
       const writeDeadline = computeWriteDeadline();
       auth = await authorize(ctx, {
@@ -4146,9 +4360,15 @@ function SerenityController(context, log, env) {
       if (typeof operationId !== 'string' || !isValidUUID(operationId)) {
         return fieldErrorResponse('operationId', 'operationId must be a UUID');
       }
-      // One workspace UUID in any case is one operation key.
-      const createBody = typeof requestBody.workspaceId === 'string'
-        ? { ...requestBody, workspaceId: requestBody.workspaceId.toLowerCase() } : requestBody;
+      // One workspace UUID in any case is one operation key, and a null `geoTargetId` is an
+      // absent one, so both spellings of a `market` body are one request.
+      const createBody = { ...requestBody };
+      if (typeof createBody.workspaceId === 'string') {
+        createBody.workspaceId = createBody.workspaceId.toLowerCase();
+      }
+      if (createBody.geoTargetId === null) {
+        delete createBody.geoTargetId;
+      }
       const { spaceCatId } = ctx.params;
       const begun = await beginCreateProjectOperation(ctx.dataAccess.IdempotencyKey, {
         organizationId: spaceCatId,
@@ -4156,7 +4376,7 @@ function SerenityController(context, log, env) {
         callerId,
         operationId,
         body: createBody,
-      });
+      }, log);
       if (begun.conflict) {
         return begun.conflict;
       }
@@ -4164,21 +4384,29 @@ function SerenityController(context, log, env) {
         return createResponse(begun.replay.body, begun.replay.status);
       }
       operation = /** @type {StoredOperation} */ (begun.entry);
-      const outcome = await createProjectOnce(ctx, target, createBody, writeDeadline, operation);
+      attempt.resumeProjectId = begun.resumeProjectId;
+      const outcome = await createProjectOnce(
+        ctx,
+        target,
+        createBody,
+        writeDeadline,
+        operation,
+        attempt,
+      );
       if ('created' in outcome) {
         // From here the Semrush project exists: the receipt is kept, never released, so a
         // retry replays this answer instead of creating again.
         await completeCreateProjectOperation(operation, outcome.created, log, outcome.status);
         return createResponse(outcome.created, outcome.status);
       }
-      await releaseCreateProjectOperation(operation, log);
+      await endFailedCreate();
       return outcome.response;
     } catch (e) {
       if (e?.code === ERROR_CODES.PROJECT_MAPPING_RECONCILIATION_REQUIRED) {
         await stampSerenitySection(ctx, auth?.brandUuid, SERENITY_SECTION_KEYS.markets);
       }
       if (operation) {
-        await releaseCreateProjectOperation(operation, log);
+        await endFailedCreate(e);
       }
       return mapError(e, log, reqCtxOf(ctx, auth));
     }
@@ -4417,6 +4645,7 @@ function SerenityController(context, log, env) {
     listModels,
     listOrgModels,
     listOrgLanguages,
+    searchOrgLocations,
     getOrgPromptUsage,
     updateModels,
     activate,

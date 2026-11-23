@@ -22,6 +22,7 @@ import { listAllProjects } from '../resolve-projects.js';
 import { projectToSlice, resolveLocationKinds } from '../subworkspace-projects.js';
 import { normalizeLanguageCode } from '../validation.js';
 import { resolveLocation } from '../locations.js';
+import { subnationalProjectBaseName } from '../create-location.js';
 
 /**
  * Project routes by Semrush project ID (WP 1 "Markets become projects", P3, LLMO-9084).
@@ -76,6 +77,12 @@ export const CREATE_PROJECT_OPERATION_TTL_MS = 24 * 60 * 60 * 1000;
  * instead of blocking it until the receipt expires.
  */
 export const CREATE_PROJECT_OPERATION_LEASE_MS = 15 * 60 * 1000;
+
+/**
+ * Stable message key logged each time a held create is claimed again (with `lapsed` when its
+ * previous attempt stopped before it could end), so repeated resumes can be counted.
+ */
+export const HELD_RESUME_LOG_KEY = 'serenity.createProject.heldResume';
 
 const ROW_COLUMNS = 'id,brand_id,semrush_project_id,semrush_location_id,language,'
   + 'semrush_workspace_id,site_id,created_at,updated_at';
@@ -404,25 +411,30 @@ export async function updateProjectSite(postgrestClient, row, siteId) {
 
 /**
  * The default project name: `<REGION>-<language>`, prefixed with the brand name in a workspace
- * that holds projects of other brands (delivery §3.4). Null when the market or language is not
- * valid, so the create handler reports that error itself.
+ * that holds projects of other brands (delivery §3.4). A sub-national location gets
+ * `<COUNTRY>-<first segment of its Semrush name>-<language>` instead (sub-national markets spec,
+ * D11). Null when the market or language is not valid, so the create handler reports that error
+ * itself.
  * @param {object} params
  * @param {unknown} params.market
  * @param {unknown} params.languageCode
  * @param {string|null|undefined} params.brandName
  * @param {boolean} params.shared
+ * @param {import('../create-location.js').SubnationalLocation|null} [params.subnationalLocation]
  * @returns {string|null}
  */
 export function defaultProjectName({
-  market, languageCode, brandName, shared,
+  market, languageCode, brandName, shared, subnationalLocation = null,
 }) {
   const location = typeof market === 'string' && /^[A-Za-z]{2}$/.test(market)
     ? resolveLocation(market) : null;
   const language = typeof languageCode === 'string' ? normalizeLanguageCode(languageCode) : null;
-  if (!location || !language) {
+  if ((!location && !subnationalLocation) || !language) {
     return null;
   }
-  const base = `${String(market).toUpperCase()}-${language}`;
+  const base = subnationalLocation
+    ? subnationalProjectBaseName(subnationalLocation, language)
+    : `${String(market).toUpperCase()}-${language}`;
   return shared && brandName && hasText(brandName) ? `${brandName} ${base}` : base;
 }
 
@@ -599,8 +611,14 @@ export function projectMappingReconciliationBody(semrushProjectId) {
  * - same key, different body: `{ conflict }`, 409 `idempotencyConflict`;
  * - still running within its lease: `{ conflict }`, 409 `idempotencyConflict` with
  *   `retryable: true`;
- * - lapsed after its Semrush project was created (checkpointed `semrushProjectId`):
- *   `{ replay }` of 409 `projectMappingReconciliationRequired`, never a second create;
+ * - lapsed after its Semrush project was created (checkpointed `semrushProjectId`) and not
+ *   held (a `market` body or a country ID): `{ replay }` of 409
+ *   `projectMappingReconciliationRequired`, never a second create;
+ * - held, with its Semrush project, and failed or lapsed, same body: `{ entry, resumeProjectId }`,
+ *   the same receipt claimed again, which resumes that project. A sub-national create is held
+ *   from its checkpoint ({@link checkpointCreateProjectOperation}), so an interrupted one is
+ *   resumed too; {@link holdCreateProjectOperation} holds a failed one, and a claim keeps the
+ *   marker, so a resume that stopped is resumed again;
  * - otherwise (none, failed, or lapsed before any project): `{ entry }`, a reservation the
  *   caller completes or releases.
  *
@@ -611,13 +629,15 @@ export function projectMappingReconciliationBody(semrushProjectId) {
  * @param {string} params.callerId
  * @param {string} params.operationId
  * @param {Record<string, unknown>} params.body - the create body without `operationId`.
+ * @param {any} [log] - logs each claim of a held receipt under {@link HELD_RESUME_LOG_KEY}.
  * @returns {Promise<{
  *   entry?: StoredOperation, replay?: {status: number, body: any}, conflict?: Response,
+ *   resumeProjectId?: string,
  * }>}
  */
 export async function beginCreateProjectOperation(model, {
   organizationId, brandId, callerId, operationId, body,
-}) {
+}, log) {
   if (!model?.create || !model?.findActiveKey) {
     throw new ErrorWithStatusCode('Project create operation storage is unavailable', 503);
   }
@@ -660,14 +680,45 @@ export async function beginCreateProjectOperation(model, {
   const stored = existing?.getResponse() ?? {};
   const lapsed = existing?.getStatus() === 'processing'
     && !(Date.parse(stored.startedAt) > leaseStart);
-  if (lapsed && stored.requestHash === requestHash && hasText(stored.semrushProjectId ?? '')) {
-    // The interrupted create got as far as Semrush: never create a second project.
+  const recorded = hasText(stored.semrushProjectId ?? '');
+  // A held receipt resumes its project after a failure, and after a create or a resume that
+  // stopped before it could end: a sub-national create checkpoints `held` with its project, and
+  // a claim keeps the marker.
+  const held = recorded && stored.held === true
+    && (existing?.getStatus() === 'failed' || lapsed);
+  if (lapsed && stored.requestHash === requestHash && recorded && !held) {
+    // The interrupted create got as far as Semrush and is not held (a `market` body or a country
+    // ID): never create a second project.
     return {
       replay: {
         status: 409,
         body: projectMappingReconciliationBody(String(stored.semrushProjectId)),
       },
     };
+  }
+  if (held) {
+    const heldEntry = /** @type {StoredOperation} */ (existing);
+    if (stored.requestHash !== requestHash) {
+      // A held create keeps its project for the same request only.
+      return answer(heldEntry);
+    }
+    // Claimed in place, so the recorded project is never only in memory: a failed save leaves
+    // the held receipt as it was, for the next retry. Two retries racing here can both resume
+    // the same project; neither creates another.
+    heldEntry.setStatus('processing');
+    heldEntry.setResponse({ ...stored, startedAt: new Date().toISOString() });
+    try {
+      await heldEntry.save();
+    } catch (error) {
+      throw Object.assign(
+        new ErrorWithStatusCode('The create cannot be resumed yet; retry with the same operationId later', 503),
+        { cause: error },
+      );
+    }
+    log?.info?.(HELD_RESUME_LOG_KEY, {
+      organizationId, brandId, semrushProjectId: String(stored.semrushProjectId), lapsed,
+    });
+    return { entry: heldEntry, resumeProjectId: String(stored.semrushProjectId) };
   }
   if (existing && (existing.getStatus() === 'failed' || (lapsed && stored.requestHash === requestHash))) {
     // A failed create is not replayed (O5), and an interrupted one that made no project does
@@ -703,18 +754,32 @@ export async function beginCreateProjectOperation(model, {
 
 /**
  * Records on the receipt that the Semrush project exists, before anything else can fail, so a
- * retry after an interruption never creates a second project.
+ * retry after an interruption never creates a second project. A sub-national create is never
+ * found again by its location (sub-national markets spec, D16), so it is held in the same save:
+ * a retry after an interruption resumes its project ({@link beginCreateProjectOperation}).
  * @param {StoredOperation} entry
  * @param {string} semrushProjectId
  * @param {any} [log]
+ * @param {{held?: boolean, organizationId?: string|null, brandId?: string|null}} [options] -
+ *   `held` for a sub-national create; the organization and brand are logged when the save fails,
+ *   so the project can be found.
  */
-export async function checkpointCreateProjectOperation(entry, semrushProjectId, log) {
+export async function checkpointCreateProjectOperation(
+  entry,
+  semrushProjectId,
+  log,
+  { held = false, organizationId = null, brandId = null } = {},
+) {
   try {
-    entry.setResponse({ ...(entry.getResponse() ?? {}), semrushProjectId });
+    entry.setResponse({
+      ...(entry.getResponse() ?? {}),
+      semrushProjectId,
+      ...(held ? { held: true } : {}),
+    });
     await entry.save();
   } catch (error) {
     log?.error?.('serenity projects: created project could not be checkpointed on the receipt', {
-      semrushProjectId, error: error?.message,
+      organizationId, brandId, semrushProjectId, error: error?.message,
     });
   }
 }
@@ -735,8 +800,9 @@ export async function completeCreateProjectOperation(entry, body, log, status = 
     entry.setResponse({ ...response, status, body });
     await entry.save();
   } catch (error) {
-    // The project exists. The receipt keeps its checkpointed semrushProjectId, so a retry is
-    // refused (409) rather than replayed or created again.
+    // The project exists, and the receipt keeps its checkpointed semrushProjectId. Once its lease
+    // lapses, a retry resumes that project when the receipt is held (a sub-national create or a
+    // resume), and is otherwise refused (409); it never creates again.
     log?.error?.('serenity projects: create operation could not be stored for replay', {
       error: error?.message,
     });
@@ -744,7 +810,9 @@ export async function completeCreateProjectOperation(entry, body, log, status = 
 }
 
 /**
- * Releases a reservation after a failed create, so a retry creates again (O5).
+ * Releases a reservation after a failed create, so a retry creates again (O5). A receipt that
+ * cannot be removed is marked failed and no longer held, so a retry never resumes its project
+ * (one Semrush no longer has, or one the create deleted).
  * @param {StoredOperation} entry
  * @param {any} [log]
  */
@@ -757,11 +825,56 @@ export async function releaseCreateProjectOperation(entry, log) {
     });
     try {
       entry.setStatus('failed');
+      const response = entry.getResponse() ?? {};
+      if (response.held === true) {
+        entry.setResponse({ ...response, held: false });
+      }
       await entry.save();
     } catch (saveError) {
       log?.error?.('serenity projects: create operation could not be marked failed', {
         error: saveError?.message,
       });
     }
+  }
+}
+
+/**
+ * Ends a failed create whose project cannot be found again by its location: a sub-national
+ * create never adopts a project by location (sub-national markets spec, D16). A receipt that
+ * recorded the Semrush project is kept as `failed` and marked `held`, so a retry with the same
+ * `operationId` and body resumes that project ({@link beginCreateProjectOperation}) instead of
+ * creating another. Each hold is logged with its project, so a draft whose receipt expires
+ * unresumed can be found. A receipt without a project is released, as any failed create (O5).
+ * @param {StoredOperation} entry
+ * @param {any} [log]
+ * @param {{organizationId?: string|null, brandId?: string|null}} [context] - logged with the
+ *   hold, so the draft can be found.
+ */
+export async function holdCreateProjectOperation(entry, log, context = {}) {
+  const response = entry.getResponse() ?? {};
+  const { semrushProjectId } = response;
+  if (!hasText(semrushProjectId ?? '')) {
+    await releaseCreateProjectOperation(entry, log);
+    return;
+  }
+  try {
+    entry.setStatus('failed');
+    entry.setResponse({ ...response, held: true });
+    await entry.save();
+    log?.warn?.('serenity projects: failed sub-national create held for its retry', {
+      organizationId: context.organizationId ?? null,
+      brandId: context.brandId ?? null,
+      semrushProjectId,
+    });
+  } catch (error) {
+    // The receipt stays as last saved: `processing`, with its project and the `held` marker of
+    // its checkpoint (a sub-national create) or its claim (a resume). Once its lease lapses, a
+    // retry resumes that project; never a second create.
+    log?.error?.('serenity projects: failed create could not be kept for its retry', {
+      organizationId: context.organizationId ?? null,
+      brandId: context.brandId ?? null,
+      semrushProjectId,
+      error: error?.message,
+    });
   }
 }
