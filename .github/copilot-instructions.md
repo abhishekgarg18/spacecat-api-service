@@ -111,6 +111,14 @@ Additionally:
   same-host checks or late redirect detection are not proof. In this repo, require
   `src/support/outbound-destination.js` and a test where a non-public literal, an internal name and
   a mixed or failed DNS answer are each rejected with no job created, no queue send and no probe.
+* **Presigned-URL key source (Critical, Security):** flag a handler that presigns an S3 URL
+  (`getSignedUrl`, a `GetObjectCommand`/`PutObjectCommand` passed to a signer) whose key, bucket or
+  prefix is built from request input (path or query parameters, body, headers) without first
+  binding that exact key to a resource the caller was authorized for. Prefer a server-side
+  constant key or one derived from an authorized entity id. Require a test that sends extra
+  key/bucket/prefix parameters and asserts the signer still received the constant key, and a test
+  where an unauthorized caller gets 403 with no signer call. Reference:
+  `src/controllers/llmo/industry-prompt-library.js` (VULN-40361).
 * **Credential-type privilege:** flag as **Critical (Security)** a customer-mintable or
   tenant-scoped credential that gains global authority through an auth-type fallback, an injected
   admin scope or an "internal identity" bypass.

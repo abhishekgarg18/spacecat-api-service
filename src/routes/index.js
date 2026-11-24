@@ -292,6 +292,7 @@ export default function getRouteHandlers(
     'POST /v2/orgs/:spaceCatId/topics': brandsController.createTopicForOrg,
     'PATCH /v2/orgs/:spaceCatId/topics/:topicId': brandsController.updateTopicForOrg,
     'DELETE /v2/orgs/:spaceCatId/topics/:topicId': brandsController.deleteTopicForOrg,
+    'GET /v2/orgs/:spaceCatId/prompt-library/industry': llmoController.getIndustryPromptLibrary,
     'POST /v2/orgs/:spaceCatId/brands': brandsController.createBrandForOrg,
     'PATCH /v2/orgs/:spaceCatId/brands/:brandId': brandsController.updateBrandForOrg,
     'PATCH /v2/orgs/:spaceCatId/brands/:brandId/brand-context': brandsController.updateBrandContextForOrg,

@@ -149,6 +149,7 @@ import {
   handleOverviewRecommendationFeedback,
 } from './overview-feedback.js';
 import { handleDemoBrandPresence, handleDemoRecommendations } from './opportunity-workspace-demo.js';
+import { handleIndustryPromptLibrary } from './industry-prompt-library.js';
 import { notifyStrategyChanges } from '../../support/opportunity-workspace-notifications.js';
 import { withAtomicGoalTypeDefault } from '../../support/atomic-strategy-helper.js';
 
@@ -1985,6 +1986,13 @@ function LlmoController(ctx) {
   const getDemoBrandPresence = createDemoFixtureHandler(handleDemoBrandPresence, 'brand-presence');
   const getDemoRecommendations = createDemoFixtureHandler(handleDemoRecommendations, 'recommendations');
 
+  // GET /v2/orgs/:spaceCatId/prompt-library/industry (VULN-40361): org + LLMO check, then a
+  // short-lived presigned URL for a constant private key.
+  const getIndustryPromptLibrary = (context) => handleIndustryPromptLibrary(
+    context,
+    accessControlUtil,
+  );
+
   /**
    * POST /sites/{siteId}/llmo/edge-optimize-config
    * Creates or updates Tokowaka edge optimization configuration
@@ -3684,6 +3692,7 @@ function LlmoController(ctx) {
     getOverviewRecommendationDismissals,
     getDemoBrandPresence,
     getDemoRecommendations,
+    getIndustryPromptLibrary,
     createOrUpdateEdgeConfig,
     getEdgeConfig,
     createOrUpdateStageEdgeConfig,

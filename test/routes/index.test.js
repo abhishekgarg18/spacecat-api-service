@@ -366,6 +366,7 @@ describe('getRouteHandlers', () => {
     saveStrategy: () => null,
     getDemoBrandPresence: () => null,
     getDemoRecommendations: () => null,
+    getIndustryPromptLibrary: () => null,
     markOpportunitiesReviewed: () => null,
     updateQueryIndex: () => null,
   };
@@ -1153,6 +1154,7 @@ describe('getRouteHandlers', () => {
       'POST /v2/orgs/:spaceCatId/topics',
       'PATCH /v2/orgs/:spaceCatId/topics/:topicId',
       'DELETE /v2/orgs/:spaceCatId/topics/:topicId',
+      'GET /v2/orgs/:spaceCatId/prompt-library/industry',
       'POST /v2/orgs/:spaceCatId/brands',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId/brand-context',
@@ -2249,6 +2251,8 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['GET /sites/:siteId/llmo/strategy/demo/brand-presence'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['GET /sites/:siteId/llmo/strategy/demo/recommendations'].handler).to.equal(mockLlmoController.getDemoRecommendations);
     expect(dynamicRoutes['GET /sites/:siteId/llmo/strategy/demo/recommendations'].paramNames).to.deep.equal(['siteId']);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/prompt-library/industry'].handler).to.equal(mockLlmoController.getIndustryPromptLibrary);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/prompt-library/industry'].paramNames).to.deep.equal(['spaceCatId']);
     expect(dynamicRoutes['GET /consent-banner/:jobId'].handler).to.equal(mockConsentBannerController.getScreenshots);
     expect(dynamicRoutes['GET /consent-banner/:jobId'].paramNames).to.deep.equal(['jobId']);
     expect(dynamicRoutes['PATCH /sites/:siteId/llmo/cdn-logs-filter'].handler).to.equal(mockLlmoController.patchLlmoCdnLogsFilter);

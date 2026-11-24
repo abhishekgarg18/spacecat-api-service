@@ -6614,6 +6614,56 @@ describe('LlmoController', () => {
     });
   });
 
+  describe('getIndustryPromptLibrary', () => {
+    const ORG_UUID = '9033554c-de8a-44ac-a356-09b51af8cc28';
+    let libraryContext;
+    let mockGetSignedUrl;
+
+    beforeEach(() => {
+      mockGetSignedUrl = sinon.stub().resolves('https://s3.amazonaws.com/presigned-url');
+      libraryContext = {
+        ...mockContext,
+        params: { spaceCatId: ORG_UUID },
+        data: {},
+        dataAccess: {
+          ...mockDataAccess,
+          Organization: {
+            findById: sinon.stub().resolves({
+              getId: () => ORG_UUID,
+              getImsOrgId: () => TEST_IMS_ORG_ID,
+            }),
+          },
+        },
+        s3: {
+          s3Client: {},
+          s3Bucket: 'test-bucket',
+          getSignedUrl: mockGetSignedUrl,
+          GetObjectCommand: function MockGetObjectCommand(params) {
+            this.params = params;
+          },
+        },
+      };
+    });
+
+    it('presigns the constant Industry Prompt Library key after the access check', async () => {
+      const result = await controller.getIndustryPromptLibrary(libraryContext);
+
+      expect(result.status).to.equal(200);
+      expect((await result.json()).presignedUrl).to.equal('https://s3.amazonaws.com/presigned-url');
+      expect(mockGetSignedUrl.getCall(0).args[1].params.Key).to.equal(
+        'workspace/llmo/prompt-library/llmo-industry-prompt-library.xlsx',
+      );
+    });
+
+    it('returns 403 without signing when the controller access check denies', async () => {
+      const result = await controllerWithAccessDenied(mockContext)
+        .getIndustryPromptLibrary(libraryContext);
+
+      expect(result.status).to.equal(403);
+      expect(mockGetSignedUrl).to.not.have.been.called;
+    });
+  });
+
   describe('createOrUpdateEdgeConfig', () => {
     let edgeConfigContext;
 

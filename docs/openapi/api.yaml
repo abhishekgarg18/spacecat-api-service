@@ -249,6 +249,8 @@ paths:
     $ref: './topics-v2-api.yaml#/v2-topics-for-org'
   /v2/orgs/{spaceCatId}/topics/{topicId}:
     $ref: './topics-v2-api.yaml#/v2-topic-for-org'
+  /v2/orgs/{spaceCatId}/prompt-library/industry:
+    $ref: './llmo-api.yaml#/llmo-industry-prompt-library'
   /v2/orgs/{spaceCatId}/brands/{brandId}/prompts:
     $ref: './prompts-v2-api.yaml#/v2-prompts-by-brand'
   /v2/orgs/{spaceCatId}/brands/{brandId}/prompts/{promptId}:

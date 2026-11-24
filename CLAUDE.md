@@ -821,6 +821,16 @@ For this repo:
     reject a request before anything is created, queued or probed, and a probe this service makes
     itself connects through `pinnedHttp` to the address that was checked. A URL handed to a worker
     is only pre-checked here; the worker must enforce the policy when it connects (VULN-40058).
+17. **Presign only server-chosen or owner-bound keys, after authorizing the caller.** A handler
+    that returns a presigned S3 URL MUST build the bucket and key on the server (a constant, or a
+    key derived from an entity the caller was just authorized for), or, when the client selects
+    the key, validate that exact key against the authorized owner's prefix before signing (rule
+    15, `getFileByKey`). A request-supplied bucket or prefix is never trusted as is. Authorize the
+    caller (org/site access, the product entitlement and, where FACS defers to the controller, the
+    route's capability) before signing, keep the TTL short and the response
+    `Cache-Control: private, no-store`. Add a test that sends extra key parameters and asserts the
+    signer still got the expected key, and one where an unauthorized caller gets 403 with no
+    signer call. See `src/controllers/llmo/industry-prompt-library.js` (VULN-40361).
 
 ## Troubleshooting
 

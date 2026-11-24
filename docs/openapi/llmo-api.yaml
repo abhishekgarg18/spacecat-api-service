@@ -3457,6 +3457,55 @@ llmo-opportunity-workspace-demo-recommendations:
     security:
       - api_key: [ ]
 
+llmo-industry-prompt-library:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+        example: 'a1b2c3d4-5678-90ab-cdef-1234567890ab'
+  get:
+    tags:
+      - llmo
+    summary: Get a presigned URL for the Industry Prompt Library workbook
+    description: |
+      Returns a short-lived (5 minute) presigned S3 URL for the Industry Prompt Library
+      workbook (.xlsx). The caller must belong to the organization and hold an LLMO
+      entitlement for it (`x-product: LLMO`); admins are allowed.
+
+      The S3 key is a server-side constant and never comes from the request: query
+      parameters and a request body are ignored. The response is not cacheable.
+    operationId: getIndustryPromptLibrary
+    security:
+      - session_token: [ ]
+    responses:
+      '200':
+        description: Presigned URL generated successfully
+        headers:
+          Cache-Control:
+            schema:
+              type: string
+              example: 'private, no-store'
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/PresignedUrlResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        description: |
+          The caller does not belong to the organization, sent another `x-product`,
+          or the organization has no LLMO entitlement.
+      '404':
+        $ref: './responses.yaml#/404-organization-not-found-with-id'
+      '500':
+        $ref: './responses.yaml#/500'
+
 site-llmo-edge-optimize-config:
   parameters:
     - $ref: './parameters.yaml#/siteId'

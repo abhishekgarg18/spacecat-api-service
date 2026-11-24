@@ -326,6 +326,10 @@ const routeRequiredCapabilities = {
   // Favorites only mutate the caller's personal list; the controller rejects S2S callers.
   'POST /v2/orgs/:spaceCatId/custom-views/:customViewId/star': 'organization:read',
   'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId/star': 'organization:read',
+  // Industry Prompt Library download (presigned URL for a constant key, VULN-40361). Listed so
+  // read-only admins keep their fast path; S2S consumers are not an intended caller, and the
+  // controller's hasAccess(org, '', 'LLMO') still applies to them.
+  'GET /v2/orgs/:spaceCatId/prompt-library/industry': 'organization:read',
   // Audits
   'GET /audits/latest/:auditType': 'audit:read',
 

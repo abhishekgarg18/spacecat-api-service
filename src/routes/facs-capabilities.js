@@ -992,6 +992,7 @@ const routeFacsCapabilities = {
       'POST /v2/orgs/:spaceCatId/custom-views/:customViewId/star': 'llmo/can_view',
       // eslint-disable-next-line max-len
       'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId/star': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/prompt-library/industry': 'llmo/can_view',
       // ABV customer recipes: org-wide read is the gate for every method; the controller
       // denies read-only admins writes and filters by owner. Custom Views is not reused:
       // it needs can_configure.
