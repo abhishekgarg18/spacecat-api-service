@@ -1,3 +1,10 @@
+## [1.999.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.999.0...v1.999.1) (2026-11-24)
+
+
+### Bug Fixes
+
+* **fixes:** reuse only a current-revision fix in the aso mark-as-deployed dedupe (SITES-48951) ([#623](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/623)) ([b454091](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b454091173aa46aba222dc2d23ddb81cd269174f)), closes [#2972](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/2972) [Adobe-AEM-Sites/experience-success-studio-ui#2634](https://github.com/Adobe-AEM-Sites/experience-success-studio-ui/issues/2634) [Adobe-AEM-Sites/mystique#2880](https://github.com/Adobe-AEM-Sites/mystique/issues/2880) [Adobe-AEM-Sites/experience-success-studio-ui#2634](https://github.com/Adobe-AEM-Sites/experience-success-studio-ui/issues/2634)
+
 # [1.999.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.998.0...v1.999.0) (2026-11-24)
 
 
