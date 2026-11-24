@@ -1,3 +1,10 @@
+# [1.999.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.998.0...v1.999.0) (2026-11-24)
+
+
+### Features
+
+* **feature-flags:** add migration client candidate (LLMO-9642) ([#633](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/633)) ([f2e92e4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f2e92e43366cbaf6a11506279ff448801e118f11)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.998.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.997.1...v1.998.0) (2026-11-24)
 
 
