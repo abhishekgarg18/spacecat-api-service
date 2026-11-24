@@ -1,3 +1,10 @@
+## [1.999.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.999.1...v1.999.2) (2026-11-24)
+
+
+### Bug Fixes
+
+* **serenity:** citations fallback, Data Insights period comparison, and OR tag filters (LLMO-10318) ([#641](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/641)) ([de1d303](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/de1d303aebdf19290a3761b38002ee4505711703)), closes [#639](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/639)
+
 ## [1.999.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.999.0...v1.999.1) (2026-11-24)
 
 
