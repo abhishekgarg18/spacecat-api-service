@@ -1,3 +1,17 @@
+# [1.998.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.997.1...v1.998.0) (2026-11-24)
+
+
+### Bug Fixes
+
+* **llmo:** serve the Industry Prompt Library via an org-scoped presigned URL | LLMO-8660 ([#583](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/583)) ([811ddbd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/811ddbdb4d42da3a30ea82a2632400d895fb72a3))
+* **serenity:** save the market mapping row right after the project is created ([#618](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/618)) ([d9141d6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d9141d6736c07cfa64b10dbd179619b55627d8bf)), closes [Hi#level](https://github.com/Hi/issues/level)
+
+
+### Features
+
+* add LLMO PAID site export script ([#526](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/526)) ([7599be3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/7599be32b7095c11bf3f9985ff9289642c26539b))
+* **brands:** document brand goals and track their edits | LLMO-9801 ([#619](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/619)) ([74f7475](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/74f7475f2a95d68dacd70c262041b41ee0e9ace1))
+
 ## [1.997.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.997.0...v1.997.1) (2026-11-23)
 
 
