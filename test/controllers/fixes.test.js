@@ -2376,7 +2376,7 @@ describe('Fixes Controller', () => {
 
     it('returns the existing fix (200) instead of creating a duplicate when the '
       + 'suggestion already has an active (DEPLOYED) fix (SITES-48951)', async () => {
-      const suggestion = await createSuggestion({ type: 'CONTENT_UPDATE' });
+      const suggestion = await createSuggestion({ type: 'CONTENT_UPDATE', status: 'FIXED' });
       const existingFix = await fixEntityCollection.create({
         type: 'CONTENT_UPDATE',
         opportunityId,
@@ -2410,7 +2410,7 @@ describe('Fixes Controller', () => {
 
     it('returns the existing fix (200) when the active fix is PUBLISHED '
       + '(not just DEPLOYED) (SITES-48951)', async () => {
-      const suggestion = await createSuggestion({ type: 'CONTENT_UPDATE' });
+      const suggestion = await createSuggestion({ type: 'CONTENT_UPDATE', status: 'FIXED' });
       const existingFix = await fixEntityCollection.create({
         type: 'CONTENT_UPDATE',
         opportunityId,
@@ -2438,9 +2438,9 @@ describe('Fixes Controller', () => {
       expect(fixEntityCollection.setSuggestionsForFixEntity).to.not.have.been.called;
     });
 
-    it('dedupes the whole [A,B] group when only suggestion A has an active fix — '
-      + 'documents the group-homogeneity short-circuit (SITES-48951)', async () => {
-      const suggestionA = await createSuggestion({ type: 'CONTENT_UPDATE' });
+    it('creates the fix only for group members without a current fix when only suggestion '
+      + 'A has one — no duplicate for A, no orphaned B (SITES-48951)', async () => {
+      const suggestionA = await createSuggestion({ type: 'CONTENT_UPDATE', status: 'FIXED' });
       const suggestionB = await createSuggestion({ type: 'CONTENT_UPDATE' });
       const existingFix = await fixEntityCollection.create({
         type: 'CONTENT_UPDATE',
@@ -2468,10 +2468,11 @@ describe('Fixes Controller', () => {
       const response = await fixesController.createFixes(requestContext);
       const { fixes, metadata } = await response.json();
       expect(metadata).deep.equals({ total: 1, success: 1, failed: 0 });
-      // The whole group short-circuits to A's fix; no second fix is created.
-      expect(fixes[0]).includes({ index: 0, statusCode: 200 });
-      expect(fixes[0].fix.id).to.equal(existingFix.getId());
-      expect(fixEntityCollection.setSuggestionsForFixEntity).to.not.have.been.called;
+      expect(fixes[0]).includes({ index: 0, statusCode: 201 });
+      expect(fixes[0].fix.id).to.not.equal(existingFix.getId());
+      // The new fix is linked to B only.
+      const [, , linked] = fixEntityCollection.setSuggestionsForFixEntity.firstCall.args;
+      expect(linked.map((s) => s.getId())).to.deep.equal([suggestionB.getId()]);
     });
 
     it('still creates a fix when the suggestion has only terminal '
@@ -2581,6 +2582,252 @@ describe('Fixes Controller', () => {
       const { fixes, metadata } = await response.json();
       expect(metadata).deep.equals({ total: 1, success: 1, failed: 0 });
       expect(fixes[0]).includes({ index: 0, statusCode: 201 });
+    });
+
+    describe('aso dedupe reuses only a fix of the current revision (SITES-48951)', () => {
+      const APPLIED_AT = '2026-09-01T12:00:00.000Z';
+      const REDETECTED_AT = '2026-09-04T12:00:00.000Z';
+      const later = (iso, ms) => new Date(new Date(iso).getTime() + ms).toISOString();
+
+      const { DEPLOYED, PUBLISHED } = FixEntity.STATUSES;
+
+      async function activeFix({ status = DEPLOYED, createdAt, updatedAt } = {}) {
+        const fix = await fixEntityCollection.create({ type: 'CONTENT_UPDATE', opportunityId, status });
+        sandbox.stub(fix, 'getCreatedAt').returns(createdAt);
+        if (updatedAt) {
+          sandbox.stub(fix, 'getUpdatedAt').returns(updatedAt);
+        }
+        return fix;
+      }
+
+      async function suggestionAt(status, updatedAt) {
+        const suggestion = await createSuggestion({ type: 'CONTENT_UPDATE', status });
+        sandbox.stub(suggestion, 'getUpdatedAt').returns(updatedAt);
+        return suggestion;
+      }
+
+      function linkFixes(suggestion, fixes) {
+        suggestionCollection.getFixEntitiesBySuggestionId
+          .withArgs(suggestion.getId())
+          .resolves(fixes);
+      }
+
+      async function markDeployed(...suggestions) {
+        requestContext.data = [{
+          type: 'CONTENT_UPDATE',
+          opportunityId,
+          origin: FixEntity.ORIGINS.ASO,
+          suggestionIds: suggestions.map((s) => s.getId()),
+        }];
+        const response = await fixesController.createFixes(requestContext);
+        expect(response).includes({ status: 207 });
+        return (await response.json()).fixes[0];
+      }
+
+      it('creates a new aso fix (201) for a re-detected suggestion whose old apply fix is still active', async () => {
+        // Re-detection reset the suggestion to NEW after the apply; a later write that
+        // bumps the old fix's updatedAt must not revive it.
+        const suggestion = await suggestionAt('NEW', REDETECTED_AT);
+        const oldFix = await activeFix({
+          status: PUBLISHED,
+          createdAt: APPLIED_AT,
+          updatedAt: later(REDETECTED_AT, 3600000),
+        });
+        linkFixes(suggestion, [oldFix]);
+
+        const result = await markDeployed(suggestion);
+        expect(result).includes({ index: 0, statusCode: 201 });
+        expect(result.fix.id).to.not.equal(oldFix.getId());
+        expect(result.fix.origin).to.equal(FixEntity.ORIGINS.ASO);
+        expect(fixEntityCollection.setSuggestionsForFixEntity).to.have.been.calledOnce;
+      });
+
+      it('returns the apply fix (200) for a stale-UI mark after /v1/apply, though the FIXED write is newer', async () => {
+        const appliedFix = await activeFix({ createdAt: APPLIED_AT, updatedAt: APPLIED_AT });
+        const suggestion = await suggestionAt('FIXED', later(APPLIED_AT, 86400000));
+        linkFixes(suggestion, [appliedFix]);
+
+        const result = await markDeployed(suggestion);
+        expect(result).includes({ index: 0, statusCode: 200 });
+        expect(result.fix.id).to.equal(appliedFix.getId());
+        expect(fixEntityCollection.setSuggestionsForFixEntity).to.not.have.been.called;
+      });
+
+      it('returns the newest active fix for a FIXED suggestion with an old and a new fix', async () => {
+        const oldFix = await activeFix({ status: PUBLISHED, createdAt: APPLIED_AT });
+        const undated = await activeFix({ createdAt: undefined });
+        const manualFix = await activeFix({ createdAt: later(REDETECTED_AT, 300000) });
+        const suggestion = await suggestionAt('FIXED', later(REDETECTED_AT, 360000));
+        linkFixes(suggestion, [oldFix, undated, manualFix]);
+
+        const result = await markDeployed(suggestion);
+        expect(result).includes({ statusCode: 200 });
+        expect(result.fix.id).to.equal(manualFix.getId());
+      });
+
+      it('returns the earlier mark (200) on a retry after the FIXED status PATCH failed', async () => {
+        const suggestion = await suggestionAt('NEW', APPLIED_AT);
+        const manualFix = await activeFix({ createdAt: later(APPLIED_AT, 2000) });
+        linkFixes(suggestion, [manualFix]);
+
+        const result = await markDeployed(suggestion);
+        expect(result).includes({ index: 0, statusCode: 200 });
+        expect(result.fix.id).to.equal(manualFix.getId());
+        expect(fixEntityCollection.setSuggestionsForFixEntity).to.not.have.been.called;
+      });
+
+      it('returns the new mark, not the old fix, on a retry for a re-detected suggestion', async () => {
+        const suggestion = await suggestionAt('NEW', REDETECTED_AT);
+        const oldFix = await activeFix({ status: PUBLISHED, createdAt: APPLIED_AT });
+        const manualFix = await activeFix({ createdAt: later(REDETECTED_AT, 300000) });
+        linkFixes(suggestion, [oldFix, manualFix]);
+
+        const result = await markDeployed(suggestion);
+        expect(result).includes({ statusCode: 200 });
+        expect(result.fix.id).to.equal(manualFix.getId());
+      });
+
+      ['DEPLOYED', 'VERIFICATION_FAILED', 'VERIFICATION_ERROR'].forEach((status) => {
+        it(`returns the apply fix (200) for a ${status} suggestion though its status write is newer`, async () => {
+          // Mystique /v1/apply with post-apply verify: the fix is DEPLOYED first, then the
+          // suggestion goes DEPLOYED and gets its verdict; the write stays live and the fix
+          // stays DEPLOYED. A stale-tab mark reuses that fix.
+          const appliedFix = await activeFix({ createdAt: APPLIED_AT });
+          const suggestion = await suggestionAt(status, later(APPLIED_AT, 30000));
+          linkFixes(suggestion, [appliedFix]);
+
+          const result = await markDeployed(suggestion);
+          expect(result).includes({ statusCode: 200 });
+          expect(result.fix.id).to.equal(appliedFix.getId());
+          expect(fixEntityCollection.setSuggestionsForFixEntity).to.not.have.been.called;
+        });
+      });
+
+      it('creates a new aso fix (201) for a REVERTED suggestion whose only active fix predates the re-detection', async () => {
+        // The reverted apply's fix is ROLLED_BACK, so it is not active.
+        const oldFix = await activeFix({ status: PUBLISHED, createdAt: APPLIED_AT });
+        const rolledBack = await activeFix({
+          status: FixEntity.STATUSES.ROLLED_BACK,
+          createdAt: later(REDETECTED_AT, 300000),
+        });
+        const suggestion = await suggestionAt('REVERTED', later(REDETECTED_AT, 360000));
+        linkFixes(suggestion, [oldFix, rolledBack]);
+
+        const result = await markDeployed(suggestion);
+        expect(result).includes({ statusCode: 201 });
+        expect(result.fix.id).to.not.equal(oldFix.getId());
+      });
+
+      ['APPROVED', 'IN_PROGRESS', 'ERROR', 'SKIPPED', 'REJECTED', 'OUTDATED', 'PENDING_VALIDATION'].forEach((status) => {
+        it(`creates a new aso fix (201) for a re-detected suggestion moved to ${status} without a new fix`, async () => {
+          const oldFix = await activeFix({ status: PUBLISHED, createdAt: APPLIED_AT });
+          const suggestion = await suggestionAt(status, later(REDETECTED_AT, 3600000));
+          linkFixes(suggestion, [oldFix]);
+
+          const result = await markDeployed(suggestion);
+          expect(result).includes({ statusCode: 201 });
+          expect(result.fix.id).to.not.equal(oldFix.getId());
+        });
+      });
+
+      it('creates a fix (201) when the suggestion has no fix, without reading it for the dedupe', async () => {
+        const suggestion = await suggestionAt('NEW', APPLIED_AT);
+
+        const result = await markDeployed(suggestion);
+        expect(result).includes({ statusCode: 201 });
+        // Only the linking step reads the suggestion.
+        expect(suggestionCollection.findById).to.have.been.calledOnceWith(suggestion.getId());
+      });
+
+      it('compares Postgres microsecond timestamps at millisecond precision', async () => {
+        const suggestion = await suggestionAt('NEW', '2026-09-01T12:00:00.123999+00:00');
+        const sameMs = await activeFix({ createdAt: '2026-09-01T12:00:00.123Z' });
+        linkFixes(suggestion, [sameMs]);
+
+        const result = await markDeployed(suggestion);
+        expect(result).includes({ statusCode: 200 });
+        expect(result.fix.id).to.equal(sameMs.getId());
+      });
+
+      it('does not dedupe when the suggestion or fix timestamp is missing', async () => {
+        const noUpdatedAt = await suggestionAt('NEW', null);
+        linkFixes(noUpdatedAt, [await activeFix({ createdAt: APPLIED_AT })]);
+        expect(await markDeployed(noUpdatedAt)).includes({ statusCode: 201 });
+
+        const dated = await suggestionAt('NEW', APPLIED_AT);
+        linkFixes(dated, [await activeFix({ createdAt: null })]);
+        expect(await markDeployed(dated)).includes({ statusCode: 201 });
+      });
+
+      it('does not dedupe when the suggestion is missing or belongs to another opportunity', async () => {
+        const missing = await suggestionAt('FIXED', APPLIED_AT);
+        linkFixes(missing, [await activeFix({ createdAt: APPLIED_AT })]);
+        suggestionCollection.findById.withArgs(missing.getId()).resolves(null);
+        expect(await markDeployed(missing)).includes({ statusCode: 201 });
+
+        const foreign = await createSuggestion({
+          type: 'CONTENT_UPDATE',
+          status: 'FIXED',
+          opportunityId: 'a1111111-1111-4111-8111-111111111111',
+        });
+        linkFixes(foreign, [await activeFix({ createdAt: APPLIED_AT })]);
+        expect(await markDeployed(foreign)).includes({ statusCode: 201 });
+      });
+
+      it('creates the fix for the re-detected member only in a group with a deployed member', async () => {
+        const redetected = await suggestionAt('NEW', REDETECTED_AT);
+        const applied = await suggestionAt('FIXED', REDETECTED_AT);
+        const staleFix = await activeFix({ status: PUBLISHED, createdAt: APPLIED_AT });
+        const groupFix = await activeFix({ createdAt: APPLIED_AT });
+        linkFixes(redetected, [staleFix]);
+        linkFixes(applied, [groupFix]);
+
+        const result = await markDeployed(redetected, applied);
+        expect(result).includes({ statusCode: 201 });
+        expect(result.fix.id).to.not.equal(groupFix.getId());
+        const [, , linked] = fixEntityCollection.setSuggestionsForFixEntity.firstCall.args;
+        expect(linked.map((s) => s.getId())).to.deep.equal([redetected.getId()]);
+      });
+
+      it('returns the first member\'s fix (200) when every group member has a current fix', async () => {
+        // Each member has its own current fix, so returning the last member's fix would fail.
+        const first = await suggestionAt('FIXED', REDETECTED_AT);
+        const second = await suggestionAt('FIXED', REDETECTED_AT);
+        const firstFix = await activeFix({ createdAt: APPLIED_AT });
+        const secondFix = await activeFix({ createdAt: REDETECTED_AT });
+        linkFixes(first, [firstFix]);
+        linkFixes(second, [secondFix]);
+
+        const result = await markDeployed(first, second);
+        expect(result).includes({ statusCode: 200 });
+        expect(result.fix.id).to.equal(firstFix.getId());
+        expect(fixEntityCollection.setSuggestionsForFixEntity).to.not.have.been.called;
+      });
+
+      it('returns the newest qualifying fix for a NEW suggestion with two newer fixes', async () => {
+        const suggestion = await suggestionAt('NEW', APPLIED_AT);
+        const earlier = await activeFix({ createdAt: later(APPLIED_AT, 2000) });
+        const newest = await activeFix({ createdAt: later(APPLIED_AT, 9000) });
+        linkFixes(suggestion, [earlier, newest]);
+
+        const result = await markDeployed(suggestion);
+        expect(result).includes({ statusCode: 200 });
+        expect(result.fix.id).to.equal(newest.getId());
+      });
+
+      it('reports a suggestion read failure as a per-item 500 without creating a fix', async () => {
+        const suggestion = await suggestionAt('NEW', APPLIED_AT);
+        linkFixes(suggestion, [await activeFix({ createdAt: APPLIED_AT })]);
+        suggestionCollection.findById.withArgs(suggestion.getId()).rejects(new Error('Failed to query'));
+        const create = sandbox.spy(fixEntityCollection, 'create');
+
+        const result = await markDeployed(suggestion);
+        expect(result).includes({ statusCode: 500, message: 'Failed to query' });
+        // The dedupe read failed: no fix was created or linked.
+        expect(create).to.not.have.been.called;
+        expect(fixEntityCollection.setSuggestionsForFixEntity).to.not.have.been.called;
+        expect(suggestionCollection.findById).to.have.been.calledOnce;
+      });
     });
 
     it('can create multiple fixes with different suggestion IDs', async () => {

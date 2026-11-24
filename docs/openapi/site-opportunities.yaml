@@ -3050,6 +3050,15 @@ site-opportunity-fixes:
       Creates one or more fix entities for a given opportunity. Each fix can optionally include 
       an array of suggestionIds to associate existing suggestions with the fix. This allows you 
       to link fixes to the suggestions they address in a single transaction.
+
+      Manual "Mark as deployed" fixes (`origin: aso`) are deduplicated per item against each
+      listed suggestion's current-revision fix: for a FIXED, DEPLOYED, VERIFICATION_FAILED or
+      VERIFICATION_ERROR suggestion (the last three are written by Mystique's post-apply verify),
+      its newest DEPLOYED or PUBLISHED fix; for any other status, only such a fix created at or
+      after the suggestion's last update (a re-detected suggestion's old fix does not count). If
+      every listed suggestion has one, that existing fix is returned with a per-item `200` and
+      nothing is created. If only some do, the new fix (`201`) is linked only to the suggestions
+      without one.
     tags:
       - opportunity-fixes
     requestBody:

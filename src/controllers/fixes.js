@@ -68,6 +68,18 @@ const ACTIVE_FIX_STATUSES = [
   FixEntityModel.STATUSES.PUBLISHED,
 ];
 
+// Suggestion statuses written only once the current revision has an active fix: FIXED (an
+// apply, or a "Mark as deployed" after its POST), and Mystique's post-apply verify statuses,
+// whose fix stays DEPLOYED. The last three are values of the shared suggestion_status enum
+// that Mystique's /v1/apply writes; they are not in Suggestion.STATUSES. Re-detection resets
+// all four to NEW. Not REVERTED: its fix is ROLLED_BACK.
+const DEPLOYED_IN_REVISION_STATUSES = new Set([
+  SuggestionModel.STATUSES.FIXED,
+  'DEPLOYED',
+  'VERIFICATION_FAILED',
+  'VERIFICATION_ERROR',
+]);
+
 function parseOptionalBoolean(value) {
   if (value === null || value === undefined) {
     return { valid: true, value: false };
@@ -639,14 +651,16 @@ export class FixesController {
     const fixes = await Promise.all(context.data.map(async (fixData, index) => {
       try {
         // Dedupe (SITES-48951): for the ASO-UI "mark as deployed" path, return the
-        // existing active fix instead of creating a duplicate. See #dedupeAsoFix.
-        const dedupedResult = await this.#dedupeAsoFix(opportunityId, fixData, index, log);
-        if (dedupedResult) {
-          return dedupedResult;
+        // existing active fix of the suggestions' current revision instead of creating
+        // a duplicate, or create it only for the members without one. See #dedupeAsoFix.
+        const dedupe = await this.#dedupeAsoFix(opportunityId, fixData, index, log);
+        if (dedupe?.result) {
+          return dedupe.result;
         }
+        const itemData = dedupe ? { ...fixData, suggestionIds: dedupe.suggestionIds } : fixData;
 
         const enrichedFixData = await FixesController.#enrichWithDocumentPath(
-          fixData,
+          itemData,
           enrichmentCtx,
           log,
         );
@@ -661,9 +675,9 @@ export class FixesController {
           opportunityId,
           ...(hasText(callerUserId) && { executedBy: callerUserId }),
         });
-        if (fixData.suggestionIds) {
+        if (itemData.suggestionIds) {
           const suggestions = await Promise.all(
-            fixData.suggestionIds.map((id) => this.#Suggestion.findById(id)),
+            itemData.suggestionIds.map((id) => this.#Suggestion.findById(id)),
           );
           await FixEntity.setSuggestionsForFixEntity(opportunityId, fixEntity, suggestions);
         }
@@ -693,15 +707,20 @@ export class FixesController {
 
   /**
    * Dedupe for the ASO-UI "mark as deployed" path (SITES-48951): a duplicate
-   * fix_entity is only ever created via origin 'aso'. If a target suggestion already
-   * has an active (DEPLOYED/PUBLISHED) fix in this opportunity — e.g. a Mystique apply
-   * fix that raced it — return that existing fix as a 200 result instead of creating a
-   * duplicate. Scoped to 'aso' so the Mystique SQS worker's create_fixes (origin
-   * 'spacecat', which relies on a 201) is untouched; preserves the manual-deploy case
-   * (no active fix => create). Returns the short-circuit result object, or null to
-   * proceed with creation.
+   * fix_entity is only ever created via origin 'aso'. If every target suggestion
+   * already has an active (DEPLOYED/PUBLISHED) fix of its current revision in this
+   * opportunity — e.g. a Mystique apply fix that raced it — return the first one as a
+   * 200 result instead of creating a duplicate (a V2 page-group apply links ONE fix to
+   * the whole group). If only some do (a re-detected or unapplied member next to a
+   * deployed one), create the fix for the others only, so each member gets its own
+   * fix and a deployed member gets no duplicate. Scoped to 'aso' so the Mystique SQS
+   * worker's create_fixes (origin 'spacecat', which relies on a 201) is untouched;
+   * preserves the manual-deploy case (no current fix => create), including a
+   * re-detected suggestion whose old fix is still active (see #pickCurrentRevisionFix).
    *
-   * @returns {Promise<{index: number, fix: object, statusCode: number}|null>}
+   * @returns {Promise<{result: {index: number, fix: object, statusCode: number}}
+   *   |{suggestionIds: string[]}|null>} the short-circuit result, the suggestions to
+   *   create the fix for, or null to create it as requested.
    */
   async #dedupeAsoFix(opportunityId, fixData, index, log) {
     if (
@@ -711,45 +730,90 @@ export class FixesController {
     ) {
       return null;
     }
-    // Group semantics: a V2 page-group apply creates ONE fix linked to every
-    // suggestion in the group, so any member resolving to an active fix means the
-    // whole group is already covered — echoing that fix for the batch is correct,
-    // not an orphaned member. (For the same reason the UI, #2154, skips the aso
-    // create for V2-direct groups entirely.) A hypothetical non-homogeneous group
-    // (an active fix for suggestion A but not B) would leave B PATCHed to FIXED by
-    // the UI with no backing fix of its own; if a future writer can produce that,
-    // tighten this to require every suggestionId to resolve to the same fix.
-    const existingFix = await this.#findExistingActiveFix(opportunityId, fixData.suggestionIds);
-    if (!existingFix) {
+    let firstCurrentFix = null;
+    const uncoveredIds = [];
+    for (const suggestionId of fixData.suggestionIds) {
+      // eslint-disable-next-line no-await-in-loop -- one suggestion's fixes at a time
+      const currentFix = await this.#findCurrentRevisionFix(opportunityId, suggestionId, log);
+      if (!currentFix) {
+        uncoveredIds.push(suggestionId);
+      } else if (!firstCurrentFix) {
+        firstCurrentFix = currentFix;
+      }
+    }
+    if (!firstCurrentFix) {
       return null;
     }
-    log.info(`[createFixes] active fix ${existingFix.getId()} already exists for suggestion(s) ${fixData.suggestionIds.join(', ')}; skipping duplicate create`);
-    return { index, fix: FixDto.toJSON(existingFix), statusCode: 200 };
+    if (uncoveredIds.length > 0) {
+      log.info(`[createFixes] suggestion(s) ${uncoveredIds.join(', ')} have no current fix; creating the fix for them only`);
+      return { suggestionIds: uncoveredIds };
+    }
+    log.info(`[createFixes] active fix ${firstCurrentFix.getId()} already exists for suggestion(s) ${fixData.suggestionIds.join(', ')}; skipping duplicate create`);
+    return { result: { index, fix: FixDto.toJSON(firstCurrentFix), statusCode: 200 } };
   }
 
   /**
-   * Finds an existing active (DEPLOYED/PUBLISHED) fix in the given opportunity linked
-   * to any of the given suggestions, or null. The `opportunityId` filter keeps a
-   * caller from probing (and having echoed back) another tenant's fix by passing a
-   * foreign `suggestionId`, and matches the intent (duplicates are within-opportunity).
+   * The suggestion's active (DEPLOYED/PUBLISHED) fix of its current revision in the
+   * given opportunity, or null. The `opportunityId` filter keeps a caller from probing
+   * (and having echoed back) another tenant's fix by passing a foreign `suggestionId`,
+   * and matches the intent (duplicates are within-opportunity). The suggestion is read
+   * only when it has an active fix.
    *
    * @param {string} opportunityId
-   * @param {string[]} suggestionIds
+   * @param {string} suggestionId
+   * @param {object} log
    * @returns {Promise<FixEntity|null>}
    */
-  async #findExistingActiveFix(opportunityId, suggestionIds) {
-    for (const suggestionId of suggestionIds) {
-      // eslint-disable-next-line no-await-in-loop -- short-circuits on first active fix
-      const linkedFixes = await this.#Suggestion.getFixEntitiesBySuggestionId(suggestionId);
-      const activeFix = linkedFixes.find(
-        (fix) => ACTIVE_FIX_STATUSES.includes(fix.getStatus())
-          && fix.getOpportunityId() === opportunityId,
-      );
-      if (activeFix) {
-        return activeFix;
-      }
+  async #findCurrentRevisionFix(opportunityId, suggestionId, log) {
+    const linkedFixes = await this.#Suggestion.getFixEntitiesBySuggestionId(suggestionId);
+    const activeFixes = linkedFixes.filter(
+      (fix) => ACTIVE_FIX_STATUSES.includes(fix.getStatus())
+        && fix.getOpportunityId() === opportunityId,
+    );
+    if (activeFixes.length === 0) {
+      return null;
     }
-    return null;
+    const found = await this.#Suggestion.findById(suggestionId);
+    const suggestion = found?.getOpportunityId() === opportunityId ? found : null;
+    const currentFix = FixesController.#pickCurrentRevisionFix(activeFixes, suggestion);
+    if (!currentFix) {
+      log.info(`[createFixes] active fix(es) ${activeFixes.map((fix) => fix.getId()).join(', ')} for suggestion ${suggestionId} predate its current revision (status ${suggestion?.getStatus() ?? null}); not reused`);
+    }
+    return currentFix;
+  }
+
+  /**
+   * The newest active fix of the suggestion's current revision, or null. Re-detection
+   * resets a deployed suggestion to NEW (updatedAt = now) and keeps its old fix linked
+   * and active, so a linked active fix is not always for the current revision:
+   * - FIXED, DEPLOYED, VERIFICATION_FAILED, VERIFICATION_ERROR: re-detection would have
+   *   reset the row, so it was deployed in its current revision; the newest active fix
+   *   is that deployment (a stale-UI mark after /v1/apply, whose verify verdict is
+   *   written after the fix, or a second mark from a stale tab).
+   * - Any other status: only a fix created at or after the suggestion's last write
+   *   counts (a retry after the FIXED status PATCH failed). A re-detected NEW row can
+   *   move on to APPROVED, IN_PROGRESS, ERROR, SKIPPED, REJECTED, OUTDATED,
+   *   PENDING_VALIDATION or REVERTED without an active fix of its new revision, so its
+   *   old fix must not count. createdAt because a fix's updatedAt moves later
+   *   (promotion, post-publish verify stamps).
+   *
+   * @param {FixEntity[]} activeFixes
+   * @param {object|null} suggestion
+   * @returns {FixEntity|null}
+   */
+  static #pickCurrentRevisionFix(activeFixes, suggestion) {
+    if (!suggestion) {
+      return null;
+    }
+    const toTime = (value) => (value ? new Date(value).getTime() : NaN);
+    const newestFirst = [...activeFixes].sort(
+      (a, b) => (toTime(b.getCreatedAt()) || 0) - (toTime(a.getCreatedAt()) || 0),
+    );
+    if (DEPLOYED_IN_REVISION_STATUSES.has(suggestion.getStatus())) {
+      return newestFirst[0];
+    }
+    const suggestionTime = toTime(suggestion.getUpdatedAt());
+    return newestFirst.find((fix) => toTime(fix.getCreatedAt()) >= suggestionTime) ?? null;
   }
 
   /**

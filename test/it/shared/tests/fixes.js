@@ -552,6 +552,74 @@ export default function fixTests(getHttpClient, resetData) {
       });
     });
 
+    describe('POST .../fixes aso mark-as-deployed dedupe (SITES-48951)', () => {
+      const SUGG_BASE = `/sites/${SITE_1_ID}/opportunities/${OPPTY_1_ID}/suggestions`;
+      let suggestionId;
+      let firstFixId;
+      let redetectedFixId;
+
+      const markDeployed = () => getHttpClient().user.post(BASE, [{
+        type: 'CODE_CHANGE',
+        origin: 'aso',
+        status: 'DEPLOYED',
+        changeDetails: { documentPath: 'https://author.example.com/editor.html/content/dedupe.html' },
+        suggestionIds: [suggestionId],
+      }]);
+
+      const setStatus = async (status) => {
+        const res = await getHttpClient().user.patch(`${SUGG_BASE}/status`, [{ id: suggestionId, status }]);
+        expectBatch207(res, 1, 'suggestions');
+        expect(res.body.suggestions[0].statusCode).to.equal(200);
+      };
+
+      before(async () => {
+        await resetData();
+        const res = await getHttpClient().user.post(SUGG_BASE, [
+          { type: 'CODE_CHANGE', rank: 70, data: { title: 'Mark-as-deployed dedupe' } },
+        ]);
+        expect(res.status).to.equal(207);
+        suggestionId = res.body.suggestions[0].suggestion.id;
+      });
+
+      it('user: the first mark creates a fix (201)', async () => {
+        const res = await markDeployed();
+        expectBatch207(res, 1, 'fixes');
+        expect(res.body.fixes[0].statusCode).to.equal(201);
+        firstFixId = res.body.fixes[0].fix.id;
+      });
+
+      it('user: a retry before the FIXED status PATCH returns that fix (200)', async () => {
+        const res = await markDeployed();
+        expectBatch207(res, 1, 'fixes');
+        expect(res.body.fixes[0].statusCode).to.equal(200);
+        expect(res.body.fixes[0].fix.id).to.equal(firstFixId);
+      });
+
+      it('user: a mark from a stale tab after the suggestion is FIXED returns that fix (200)', async () => {
+        await setStatus('FIXED');
+        const res = await markDeployed();
+        expectBatch207(res, 1, 'fixes');
+        expect(res.body.fixes[0].statusCode).to.equal(200);
+        expect(res.body.fixes[0].fix.id).to.equal(firstFixId);
+      });
+
+      it('user: after re-detection (FIXED -> NEW) a mark creates a new fix (201)', async () => {
+        await setStatus('NEW');
+        const res = await markDeployed();
+        expectBatch207(res, 1, 'fixes');
+        expect(res.body.fixes[0].statusCode).to.equal(201);
+        redetectedFixId = res.body.fixes[0].fix.id;
+        expect(redetectedFixId).to.not.equal(firstFixId);
+      });
+
+      it('user: a retry on the re-detected suggestion returns the new fix, not the old one (200)', async () => {
+        const res = await markDeployed();
+        expectBatch207(res, 1, 'fixes');
+        expect(res.body.fixes[0].statusCode).to.equal(200);
+        expect(res.body.fixes[0].fix.id).to.equal(redetectedFixId);
+      });
+    });
+
     describe('POST .../fixes/revert', () => {
       before(() => resetData());
 
