@@ -1097,6 +1097,12 @@ v2-brand-context-details-for-org:
       never overwrite it. Renaming a list item keeps the original as deleted and returns the new
       row as `currentId`. Same access as `PATCH .../brand-context`.
 
+      `businessGoals`: an add must carry `title`, `statement` (the description) and `endDate`
+      (`YYYY-MM-DD`), else 400. `title` is at most 500 characters; `statement` at most 2000
+      characters and 2000 bytes of UTF-8 text. `title` is the natural key (unique per brand,
+      case-insensitive), so adding an existing title edits that goal, and changing an item's
+      `title` is a rename.
+
       Size limits (400 when exceeded): at most 200 changes across `items`, `add` and `fields`;
       each `values` / `value` at most 200,000 characters as JSON; all of them together at most
       1,000,000 characters.
@@ -1110,6 +1116,9 @@ v2-brand-context-details-for-org:
         application/json:
           schema:
             $ref: './schemas.yaml#/BrandContextChangesInput'
+          examples:
+            addBusinessGoal:
+              $ref: './examples.yaml#/BrandContextChangesAddBusinessGoalRequest'
     responses:
       '200':
         description: |

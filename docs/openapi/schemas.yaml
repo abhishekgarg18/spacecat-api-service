@@ -10672,6 +10672,41 @@ BrandContextListItem:
       enum: [pending, active, ignored]
     position:
       type: integer
+BrandContextBusinessGoal:
+  description: >-
+    A `businessGoals` item: the common list-item fields plus the goal's own columns. `title` is
+    the natural key, unique per brand and case-insensitive.
+  allOf:
+    - $ref: '#/BrandContextListItem'
+    - type: object
+      required: [title, statement, endDate]
+      properties:
+        title:
+          type: string
+          maxLength: 500
+          description: Goal title. Required and not blank.
+        statement:
+          type: string
+          maxLength: 2000
+          description: >-
+            The goal's description. Required and not blank; at most 2000 characters and 2000
+            bytes of UTF-8 text.
+        endDate:
+          type: string
+          format: date
+          description: The date the goal should be reached. Required.
+        horizon:
+          type: [string, 'null']
+          maxLength: 100
+          description: Optional; legacy field also set by producers.
+        scope:
+          type: [string, 'null']
+          maxLength: 500
+          description: Optional; legacy field also set by producers.
+        weight:
+          type: [number, 'null']
+          minimum: 0
+          description: Optional; legacy field also set by producers.
 BrandContextDetailsSections:
   type: object
   description: Only the requested sections are present.
@@ -10690,10 +10725,14 @@ BrandContextDetailsSections:
           type: object
           additionalProperties:
             $ref: '#/BrandContextReviewedValue'
+    businessGoals:
+      type: array
+      items:
+        $ref: '#/BrandContextBusinessGoal'
   additionalProperties:
     description: >-
-      List sections (aliases, secondaryIndustries, productLines with topics,
-      productLineCompetitors, associatedBrands, buyerPersonas, focusAreas, businessGoals,
+      Other list sections (aliases, secondaryIndustries, productLines with topics,
+      productLineCompetitors, associatedBrands, buyerPersonas, focusAreas,
       templateOfferings, templateAudiences, templateGoals, relatedBrands with urls) are arrays of
       BrandContextListItem. serenity, experienceContext, sourceUrls and facts are read-only.
 BrandContextText:
@@ -10831,7 +10870,8 @@ BrandContextChangesInput:
     as JSON, all together at most 1,000,000. Field names and `values` keys are
     camelCase. List sections: aliases, secondaryIndustries, productLines, productLineTopics
     (add needs productLineId), productLineCompetitors, associatedBrands (name, baseUrl,
-    regions), buyerPersonas, focusAreas, businessGoals, templateOfferings, templateAudiences,
+    regions), buyerPersonas, focusAreas, businessGoals (add needs title, statement and endDate;
+    title is the natural key), templateOfferings, templateAudiences,
     templateGoals, relatedBrands. Field sections: profile, identity, generatedTemplate,
     industry (field gicsClassifications; value is a list of sub-industry names, first primary).
   additionalProperties: false

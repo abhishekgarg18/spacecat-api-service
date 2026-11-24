@@ -326,7 +326,7 @@ describe('brand-section-edits', () => {
       id, alias: name, position: 0, source: 'customer', status: 'active', updated_at: 't', ...overrides,
     });
     const detailsRow = ({
-      profile, aliases, personas, statuses = {},
+      profile, aliases, personas, goals, statuses = {},
     } = {}) => ({
       id: BRAND_ID,
       status: 'active',
@@ -338,6 +338,7 @@ describe('brand-section-edits', () => {
       } : {}),
       ...(aliases ? { aliases } : {}),
       ...(personas ? { buyer_personas: personas } : {}),
+      ...(goals ? { business_goals: goals } : {}),
     });
     const trackDetails = (client, selectors) => trackBrandContextEdits(context, {
       organizationId: ORG_ID, brandId: BRAND_ID, postgrestClient: client, ...selectors,
@@ -398,6 +399,23 @@ describe('brand-section-edits', () => {
       await add.commit([{ section: 'aliases', currentId: ALIAS_C }]);
       expect(stampedSections(client))
         .to.deep.equal(['details.aliases', 'details.aliases', 'details.aliases']);
+    });
+
+    it('stamps details.businessGoals for a goal edit and a goal add', async () => {
+      const goal = (id, endDate) => ({
+        id, title: 'Win NA sofas', statement: 'Lead.', end_date: endDate, position: 0, source: 'customer', status: 'active',
+      });
+      const client = queuedClient([
+        detailsRow({ goals: [goal('goal-1', '2027-03-31')] }),
+        detailsRow({ goals: [goal('goal-1', '2027-12-31')] }),
+        detailsRow({ goals: [] }),
+        detailsRow({ goals: [goal('goal-2', '2027-12-31')] }),
+      ]);
+      const edit = await trackDetails(client, { items: [{ section: 'businessGoals', id: 'goal-1' }] });
+      await edit.commit([{ section: 'businessGoals', id: 'goal-1', currentId: 'goal-1' }]);
+      const add = await trackDetails(client, { items: [{ section: 'businessGoals' }] });
+      await add.commit([{ section: 'businessGoals', currentId: 'goal-2' }]);
+      expect(stampedSections(client)).to.deep.equal(['details.businessGoals', 'details.businessGoals']);
     });
 
     it('does not stamp an add that resolves to an existing, unchanged item', async () => {

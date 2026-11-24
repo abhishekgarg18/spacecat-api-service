@@ -282,7 +282,7 @@ export async function trackSectionEdits(context, {
 }
 
 const DETAILS_FIELD_SECTIONS = new Set(['profile']);
-const DETAILS_LIST_SECTIONS = new Set(['aliases', 'buyerPersonas']);
+const DETAILS_LIST_SECTIONS = new Set(['aliases', 'buyerPersonas', 'businessGoals']);
 const detailsKey = (section) => `details.${section}`;
 const activeOnly = (entry) => (entry?.status === 'active' ? entry : null);
 const personaName = (name) => String(name).trim().toLowerCase();

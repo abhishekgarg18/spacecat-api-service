@@ -4369,6 +4369,15 @@ V2BrandUpdateBrandContextRequest:
   value:
     brandContext: "Example Brand is a B2B analytics platform."
     brandContextStatus: active
+BrandContextChangesAddBusinessGoalRequest:
+  summary: Add a business goal (title, description and end date are required)
+  value:
+    add:
+      - section: businessGoals
+        values:
+          title: Win NA sofas
+          statement: Lead the modular sofa category.
+          endDate: '2027-12-31'
 V2BrandWithProfileResponse:
   summary: A brand with its brand-profile fields (GET brand, LLMO access)
   value:
