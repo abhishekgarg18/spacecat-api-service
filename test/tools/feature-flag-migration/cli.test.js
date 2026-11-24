@@ -21,12 +21,152 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'mocha';
-import { runCli, readLedger } from '../../../tools/feature-flag-migration/cli.js';
+import {
+  runCli, readLedger, createMigrationCommands,
+} from '../../../tools/feature-flag-migration/cli.js';
 import { exportWave } from '../../../tools/feature-flag-migration/export.js';
 import { MigrationError, safeFailure } from '../../../tools/feature-flag-migration/ledger.js';
 import {
   exportFixture, id, protectedFixture, reviewedLedger,
 } from '../../fixtures/feature-flag-migration/protected-store.js';
+
+describe('9642 closed command reports', () => {
+  const reportRef = {
+    artifactId: id(81), contentDigest: 'a'.repeat(64), cipherDigest: 'b'.repeat(64),
+  };
+  const recoveryRef = {
+    allocatedartifactId: id(82),
+    expectedcontentDigest: 'c'.repeat(64),
+    expectedbyteLength: '123',
+  };
+  const complete = {
+    status: 'complete', code: 'COMPLETE', count: '0', reportRef,
+  };
+  const partial = {
+    status: 'partial', code: 'PARTIAL', count: '2', reportRef,
+  };
+  const unknown = {
+    status: 'unknown', code: 'OUTCOME_UNKNOWN', count: '1', reportRef,
+  };
+  const artifactUnknown = {
+    status: 'unknown', code: 'ARTIFACT_UNKNOWN', count: '0', recoveryRef,
+  };
+
+  async function invoke(result) {
+    const events = [];
+    const exit = await runCli(['apply'], {
+      commands: [{ name: 'apply', execute: async () => result }],
+      output: (v) => events.push(v),
+    });
+    return { exit, events };
+  }
+
+  const valid = [
+    complete,
+    partial,
+    unknown,
+    artifactUnknown,
+    { ...artifactUnknown, reportRef, count: '9223372036854775807' },
+    { status: 'blocked', code: 'UNRESOLVED', count: '0' },
+    {
+      status: 'blocked', code: 'VALIDATION_FAILED', count: '0', reportRef,
+    },
+  ];
+  valid.forEach((result, n) => {
+    it(`projects only the approved report envelope and exact exit (${n})`, async () => {
+      const observed = await invoke(result);
+      assert.equal(observed.exit, result.status === 'complete' ? 0 : 1);
+      assert.deepEqual(observed.events, [{ stage: 'cli', ...result }]);
+    });
+  });
+
+  const invalid = [
+    { ...complete, private: 'SYNTHETIC_PRIVATE_SENTINEL' },
+    { ...complete, stage: 'artifact' },
+    { ...complete, count: 0 },
+    { ...complete, count: '01' },
+    { ...complete, count: '9223372036854775808' },
+    { ...complete, count: '-1' },
+    { ...complete, status: 'success' },
+    { ...complete, code: 'PARTIAL' },
+    { ...complete, reportRef: undefined },
+    { ...complete, reportRef: { ...reportRef, value: 'SYNTHETIC_PRIVATE_SENTINEL' } },
+    { ...complete, reportRef: { ...reportRef, artifactId: 'not-an-id' } },
+    { ...complete, reportRef: { ...reportRef, contentDigest: 'A'.repeat(64) } },
+    { ...complete, recoveryRef },
+    { ...partial, count: '0' },
+    { ...partial, recoveryRef },
+    { ...unknown, reportRef: undefined },
+    { ...unknown, recoveryRef },
+    { ...artifactUnknown, recoveryRef: undefined },
+    { ...artifactUnknown, recoveryRef: { ...recoveryRef, raw: 'SYNTHETIC_PRIVATE_SENTINEL' } },
+    { ...artifactUnknown, recoveryRef: { ...recoveryRef, expectedbyteLength: 123 } },
+    { ...artifactUnknown, recoveryRef: { ...recoveryRef, expectedbyteLength: '01' } },
+    { ...artifactUnknown, code: 'FAILED' },
+    { status: 'blocked', code: 'UNRESOLVED', count: '1' },
+    { status: 'blocked', code: 'FAILED', count: '0' },
+  ];
+  invalid.forEach((result, n) => {
+    it(`rejects a malformed new report without exposing its contents (${n})`, async () => {
+      assert.deepEqual(await invoke(result), {
+        exit: 1, events: [{ stage: 'cli', code: 'INVALID_RESPONSE' }],
+      });
+    });
+  });
+
+  it('snapshots and freezes opaque references independently of producer mutation', async () => {
+    const supplied = {
+      ...artifactUnknown, reportRef: { ...reportRef }, recoveryRef: { ...recoveryRef },
+    };
+    const { events } = await invoke(supplied);
+    supplied.reportRef.artifactId = id(99);
+    supplied.recoveryRef.expectedbyteLength = '999';
+    assert.deepEqual(events, [{ stage: 'cli', ...artifactUnknown, reportRef }]);
+    assert(Object.isFrozen(events[0].reportRef));
+    assert(Object.isFrozen(events[0].recoveryRef));
+  });
+
+  it('keeps absent-own-status results on the existing count-only path', async () => {
+    const inherited = Object.create({ status: 'unknown' });
+    inherited.count = '1';
+    inherited.private = 'SYNTHETIC_PRIVATE_SENTINEL';
+    assert.deepEqual(await invoke(inherited), {
+      exit: 0, events: [{ stage: 'cli', code: 'COMPLETE', count: '1' }],
+    });
+  });
+});
+
+describe('9642 explicit resume constraint arguments', () => {
+  const ref = JSON.stringify({
+    artifactId: id(90), contentDigest: 'a'.repeat(64), cipherDigest: 'b'.repeat(64),
+  });
+  [
+    ['explicit empty root constraint', ['--root-ref', '']],
+    ['duplicate singleton intent', ['--intent-ref', ref]],
+  ].forEach(([name, extra]) => {
+    it(`rejects ${name} before identity, artifact or management I/O`, async () => {
+      let touches = 0;
+      const management = {
+        get principal() {
+          touches += 1;
+          return undefined;
+        },
+        request: async () => {
+          touches += 1;
+          throw Error('Must not request');
+        },
+      };
+      const commands = createMigrationCommands({ context: {}, management, journalBytes: 16384 });
+      const events = [];
+      const result = await runCli([
+        'apply', '--intent-ref', ref, '--resume', '--reason', 'Synthetic import', ...extra,
+      ], { commands, output: (value) => events.push(value) });
+      assert.equal(result, 1);
+      assert.deepEqual(events, [{ stage: 'cli', code: 'INVALID_INPUT' }]);
+      assert.equal(touches, 0);
+    });
+  });
+});
 
 describe('one migration CLI and importer extension seam', () => {
   it('is unbound by default and prints no raw argument/error/environment', async () => {
@@ -71,7 +211,10 @@ describe('one migration CLI and importer extension seam', () => {
 
     assert.equal(exit, 0);
 
-    assert.deepEqual(events, [{ stage: 'inventory', code: 'INCOMPLETE', names: [{ product: 'ASO', flagName: 'default_only' }] }]);
+    assert.deepEqual(
+      events,
+      [{ stage: 'inventory', code: 'INCOMPLETE', names: [{ product: 'ASO', flagName: 'default_only' }] }],
+    );
   });
 
   it('runs the actual exporter handler and emits only a sanitized manifest', async () => {
@@ -391,7 +534,10 @@ describe('one migration CLI and importer extension seam', () => {
       },
     };
 
-    await assert.rejects(() => readLedger('synthetic', async () => file), { code: 'INVALID_INPUT' });
+    await assert.rejects(
+      () => readLedger('synthetic', async () => file),
+      { code: 'INVALID_INPUT' },
+    );
 
     assert.equal(reads, 0);
 
@@ -434,7 +580,10 @@ describe('one migration CLI and importer extension seam', () => {
       };
     };
 
-    await assert.rejects(() => readLedger('synthetic-nonregular', opener), { code: 'INVALID_INPUT' });
+    await assert.rejects(
+      () => readLedger('synthetic-nonregular', opener),
+      { code: 'INVALID_INPUT' },
+    );
 
     assert.equal(typeof flags, 'number');
 
@@ -628,12 +777,16 @@ describe('one migration CLI and importer extension seam', () => {
           assert.equal(ref, id(88));
           return candidate;
         },
-        loadWave: async () => { throw Error('primitive fallback must not execute'); },
+        loadWave: async () => {
+          throw Error('primitive fallback must not execute');
+        },
         output: (v) => events.push(v),
       }), 0);
       assert.equal(calls, 1);
       assert.deepEqual(events, [{ ...candidate, stage: 'export', code: 'VALIDATED' }]);
-    } finally { await f.close(); }
+    } finally {
+      await f.close();
+    }
   });
 
   it('never forwards an untrusted public retained-export property or arbitrary failure metadata', async () => {
@@ -657,7 +810,9 @@ describe('one migration CLI and importer extension seam', () => {
       const events = [];
       // eslint-disable-next-line no-await-in-loop -- Independent bounded error variants.
       assert.equal(await runCli(['export', '--wave-ref', id(88)], {
-        exportApprovedWave: async () => { throw error; },
+        exportApprovedWave: async () => {
+          throw error;
+        },
         output: (value) => events.push(value),
       }), 1);
       assert.deepEqual(events, [safeFailure(error)]);

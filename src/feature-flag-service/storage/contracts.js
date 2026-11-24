@@ -62,6 +62,8 @@ function validTime(s) {
      || utcMinute === -1) && second < 61;
 }
 const time = z.string().refine(validTime);
+// Reuse the released input Time profile without narrowing or Date conversion.
+export const inputTimeSchema = time;
 export const producedTimeSchema = time.refine((s) => /^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(s));
 export const scalarSchema = z.union([z.boolean(), z.number().finite(), text(4096, 0)]);
 /** @typedef {z.infer<typeof typeSchema>} FlagType */
@@ -98,6 +100,8 @@ export const contextSchema = z.object({
 export const selectionSchema = z.object({ name: nameSchema, expectedType: typeSchema }).strict();
 /** @typedef {z.infer<typeof selectionSchema>} Selection */
 const target = z.object({ organizationId: idSchema, brandId: idSchema.optional() }).strict();
+// The same target instance used inside refined managed-write request envelopes.
+export const targetSchema = target;
 const attribute = z.enum(['organizationId', 'resourceImsOrgId', 'viewerImsOrgId',
   'brandId', 'siteId',
   'siteBaseUrl', 'userKey', 'entitlementId', 'productCode', 'tier', 'applicationEnvironment']);

@@ -15,17 +15,150 @@ unavailable bindings are explicit failures, never empty inventory/export.
 
 LLMO-9642 registers only `dry-run`, `apply`, and `verify` in the same CLI's
 `commands` array, as `{name, execute}`. Duplicate/replacement registrations fail.
-Extensions receive their own argv, ledger/artifact access and cancellation; their ordinary output
-is restricted to a count, not arbitrary handler data. This package has no new-store
-writer. Import uses only approved management APIs, create-only conditions,
-immutable generation/parent revision guards, exact receipts, and import-time
-resource validation; none of those writes is implemented here.
+Extensions receive their own argv, ledger/artifact access and cancellation. Legacy
+results without their own `status` retain count-only output and exit0. New results
+are closed `{status, code, count, reportRef?, recoveryRef?}` envelopes; the CLI
+supplies `stage: "cli"` and prints no payload, actor, target or upstream error.
+LLMO-9642 provides HTTP-client candidates for create-only import, explicit guarded
+resume and post-seed verification. They use existing approved management APIs,
+immutable generation/parent revision guards, exact receipts and current resource
+validation. This package provides no raw new-store SQL/PostgREST writer,
+standalone production bootstrap or automatic activation.
+
+New command reports use these exact status/code pairs:
+
+| Status/code | References and exit |
+|---|---|
+| complete/COMPLETE | acknowledged protected reportRef, no recoveryRef; exit0 |
+| partial/PARTIAL | positive known-completed count and reportRef, no recoveryRef; exit1 |
+| unknown/OUTCOME_UNKNOWN | prior acknowledged intent/progress reportRef, no recoveryRef; exit1 |
+| unknown/ARTIFACT_UNKNOWN | existing client-pinned recoveryRef, optional prior reportRef; exit1 |
+| blocked/UNRESOLVED or VALIDATION_FAILED | zero count, references optional; exit1 |
+
+Counts are canonical nonnegative SQL-bigint decimal strings. `reportRef` is
+exactly `{artifactId, contentDigest, cipherDigest}`; `recoveryRef` is exactly
+`{allocatedartifactId, expectedcontentDigest, expectedbyteLength}`. References
+are snapshotted, not storage-authority attestations. An uncommitted journal or
+unknown write is never counted as durable progress. Artifact recovery does not
+reconcile SQL outcome. Default command/error outputs and exits are unchanged.
 
 No CLI-selected plugin module, generic SQL executor, additional service, signer,
 gateway, isolated issuer, evaluator, mirror, dual write, or provider fallback.
 No automatic wave prepare/freeze/invalidate/release/commit or force mode.
 
+## Private prepared attribution and pre-apply inspection
+
+The unused pre-apply candidate consumes the existing approved input → evidence
+envelope → immutable capture ArtifactRef chain. Private target frames explicitly
+carry `sourceId` (the legacy UUID domain) independently of `operationKey`, ordered
+strictly by `(sourceId, operationKey)` within each reviewed source record. The
+private format can represent finite fanout; neither key becomes a new-system flag
+ID or authorization. V1 pre-apply rejects repeated `sourceId` operations: with one
+destination flag and exact-pair preservation they address the same effectful slot,
+not independent imports. This does not equate `sourceId` with `operationKey`.
+The bounded merge join matches the exact raw-row digest and exported product/name
+and org/brand pair. It never follows a moved brand, strips a brand, or computes an
+old decision from an exported Boolean. Missing mappings block.
+
+An operation reuses its verified export/reference metadata and makes one retained
+export verification pass plus one ordered join pass, not one export per record.
+Only bounded record metadata and an approved resource page are retained.
+Pre-apply uses the current sealed technical-account management authorizer for
+inspection and both separate import actions, named definition GETs, the existing
+qualified resource inspector, and current comparison-context resource checks.
+It performs no management writes, flag evaluation, preview or legacy RPC.
+
+For planned absent roots, behavioral comparison is **deferred**, not passed or
+counted. A protected intent may record completed pre-apply inspections while G2
+count remains zero. After create-only seed, actual management preview verification
+must pass before any wave readiness or reader change. The structural intent
+primitive alone still proves neither pre-apply readiness nor authority.
+Existing roots block this fresh-import candidate; saved-own-receipt reconciliation
+and shared-root merge orchestration require their explicit guarded apply path,
+not overwrite, guessed ownership or duplicate root creates. No routes are mounted
+and no actual migration is authorized by these offline primitives.
+
+## Unused create-only apply / explicit resume candidate
+
+`applyPreparedIntent` accepts a previously returned protected checked-intent ref,
+not an unreviewed raw snapshot or a new baseline. It fully revalidates the original
+input/capture/wave/run bindings, exact attribution, current separate import grants
+and resource relationships before the first write. Roots are serial create-only
+POSTs; the importer validates the complete approved configuration and original
+receipt digests/ID/ETag. All root receipts must be acknowledged in a retained root
+checkpoint before guarded child PUTs begin. Parent IDs/revisions come from those
+POST receipts, never a current-name GET. Optional saved root progress imposes its
+original immutable ID/version/receipt/ETag constraints.
+
+Resume is an explicit invocation. It replays the same approved operation stream
+once so the existing API can recognize permanent receipts; it does not flatten
+backward journal chains, discover a latest object, automatically retry a mutation,
+or count the same operation twice in that replay. A transport/protocol ambiguity
+stops immediately with OUTCOME_UNKNOWN and the acknowledged intent/progress ref.
+Artifact UNKNOWN keeps only the existing client recovery pins; artifact integrity
+is a different failure. A stopped root prefix may be retained but cannot unlock
+children. Unsealed journals never imply SQL rollback.
+
+Completion here means known mutation ACK/resume operations only. Actual post-seed
+management preview comparison remains mandatory before wave/reader readiness.
+No evaluation/usage, old-provider lookup, force mode, new RPC or receipt GET exists.
+
+These are injected in-process candidates, not a shipped standalone production
+operator bootstrap. They require the original principal minted by the existing
+SpaceCat session-verification/current-Consumer identity adapter and narrow
+management authorizer, plus an explicitly bound management HTTP sender. A decoded
+JWT/DTO cannot satisfy the sealed-principal check. The synthetic tests use those
+real identity/read-controller factories and mutation response vectors; vectors
+are not native SQL or deployed IAM proof. A future standalone binding still needs
+the qualified existing operational/API bootstrap; it must not obtain authority
+from caller fields, invent a permission endpoint, or demand private raw flag
+SQL/PostgREST credentials. No credential discovery, login/token minting or root
+route activation is performed by this module.
+
 ## One logical ledger and inventory inputs
+
+### Post-seed verification and explicit command registration
+
+`verifyAppliedIntent` first validates the operator-held complete apply report,
+original checked intent and full root/previousRef chain. Partial, UNKNOWN,
+unsealed, discontinuous or altered index/count coverage is rejected before
+preview. It stacks only bounded ref/range metadata (1MiB), then reads at most one
+approved ACK page at a time; it does not collect every ACK or discover a latest
+object. Original root IDs, edit/evaluation revisions, receipt-bound slot versions,
+ETags and exact planned operation identities are checked, not just values.
+Private root progress now retains the actual original `evaluationVersion` from
+the API ACK; old incomplete private progress cannot be treated as verified.
+
+Verification requires separate current `management.inspect` and
+`management.preview` grants, not import permission. It uses actual preview only,
+bounded adjacent same-context batches, full existing result validation, approved
+recorded old outcomes and literal approved differences. Errors/unavailability
+are diagnostic failures, never configured false. Counts are completed
+comparisons, including a completed mismatch diagnostic; failed requests are not
+counted. Detailed contexts/results stay in one backpressured protected report;
+ordinary output remains the closed G2 status/code/count and opaque references.
+Successful component verification still leaves reader activation held. Separate
+HTTP calls do not claim one SQL snapshot, live freeze/IAM qualification or fleet
+completeness. Shared-root/mixed-disposition inputs remain explicitly blocked
+without writes rather than invoking a generic merge engine.
+
+The existing CLI remains unbound unless an approved bootstrap explicitly passes
+`commands: createMigrationCommands(bindings)` to `runCli`. There is no login,
+credential discovery, caller-selected module, SQL identity or new endpoint:
+
+| Named command | Explicit inputs |
+|---|---|
+| dry-run | `--input-ref <UUID>` and repeated `--record-id <UUID>` |
+| apply | `--intent-ref <opaque JSON triple>` and `--reason <generic audit reason>` |
+| apply, explicit resume | above plus `--resume`, optional `--root-ref <opaque JSON triple>` |
+| verify | `--intent-ref <opaque JSON triple>` and `--apply-ref <opaque JSON triple>` |
+
+An opaque triple is only `{artifactId,contentDigest,cipherDigest}`, never a file,
+URL, token or customer payload. Byte/batch budgets come from the approved binding,
+not CLI overrides. Production binding/identity qualification remains the ff-ready
+boundary. Definitions close their already-validated immutable capture iterator
+before yielding to root POST; no total-network-GET count or cryptographic-backend
+qualification is inferred from this optimization.
 
 The new unpublished JSON schemas live alongside the four tool modules:
 
@@ -358,8 +491,11 @@ The 641 primitive API/point callback remains compatible for existing injected
 callers; it does not itself implement application authorization. Real operator
 composition must supply the guarded binding, not bypass it with raw credentials.
 
-The module does not construct an S3/crypto backend, fetch a key, issue a token,
-prepare/freeze/invalidate/release/commit a wave, or implement an evaluator/importer.
+The 641/644 reconciliation composition does not construct an S3/crypto backend,
+fetch a key, issue a token, prepare/freeze/invalidate/release/commit a wave, or
+implement an evaluator/importer. The separate 642 apply/verification modules
+provide management-HTTP client candidates, not a raw storage writer or automatic
+activation of that composition.
 The one-GET ciphertext-spool option is only a pending engineering recommendation;
 no provider, SDK dependency, spool, cloud binding or operational qualification is
 implemented or selected by this offline change.

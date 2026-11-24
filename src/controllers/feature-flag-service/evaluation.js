@@ -88,7 +88,7 @@ const errorResult = z.object({
   expectedType: typeSchema.optional(),
   actualType: typeSchema.optional(),
 }).strict().refine((r) => r.code !== 'TYPE_MISMATCH' || (r.expectedType && r.actualType));
-const okResult = z.object({
+const okResultShape = z.object({
   status: z.literal('ok'),
   flagId: idSchema,
   type: typeSchema,
@@ -99,11 +99,26 @@ const okResult = z.object({
   governingChangedAt: producedTimeSchema,
   governingScope: z.enum(['organization', 'brand']).optional(),
   ruleId: text(128).optional(),
-}).strict().refine((r) => scalarMatches(r.type, r.value)
-  && r.disabled === (r.reason === 'DISABLED')
-  && (r.reason !== 'RULE' || !!r.ruleId)
-  && (!['MANAGED_BRAND', 'MANAGED_ORGANIZATION', 'SELF_SERVICE'].includes(r.reason) || !!r.governingScope));
+}).strict();
+/** @param {{type: import('../../feature-flag-service/storage/contracts.js').FlagType,
+ * value: import('../../feature-flag-service/storage/contracts.js').Scalar,
+ * disabled: boolean, reason: string, ruleId?: string, governingScope?: string}} r */
+function validOkOutcome(r) {
+  return scalarMatches(r.type, r.value)
+    && r.disabled === (r.reason === 'DISABLED')
+    && (r.reason !== 'RULE' || !!r.ruleId)
+    && (!['MANAGED_BRAND', 'MANAGED_ORGANIZATION', 'SELF_SERVICE'].includes(r.reason) || !!r.governingScope);
+}
+const okResult = okResultShape.refine(validOkOutcome);
+// Approved literal expectations have no prospective server ID/revision/timestamp.
+export const preparedOutcomeSchema = z.union([
+  okResultShape.omit({ flagId: true, evaluationRevision: true, governingChangedAt: true })
+    .refine(validOkOutcome),
+  errorResult,
+]);
 const resultSchema = z.union([okResult, errorResult]);
+// Same complete runtime validator; preview cannot return an unchanged result.
+export const previewResultSchema = resultSchema;
 /** @param {string} code @returns {never} */
 function fail(code) {
   throw new StorageError(code);

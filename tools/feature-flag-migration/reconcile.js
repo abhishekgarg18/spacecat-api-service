@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto';
 import {
   discoverInventory, hasKeys, isDigest, isId, isText, MigrationError, recordDigest,
-  requireThat, reviewedRecord, safeFailure, sha256, stableJson, validateLedger,
+  requireThat, reviewedRecord, importReady, safeFailure, sha256, stableJson, validateLedger,
 } from './ledger.js';
 import {
   compareKeys, exportWave, isDecimal, rowSlices, sameExportDescriptor, validateExportDescriptor,
@@ -127,7 +127,7 @@ async function readJson(store, ref, maximum, signal) {
 }
 
 /** One bounded UTF-8 NDJSON line, never an array of previous pages or evidence rows. */
-async function* readFrames(store, ref, maximum, signal) {
+export async function* readFrames(store, ref, maximum, signal) {
   const line = Buffer.alloc(FRAME_BYTES);
   let length = 0;
   for await (const chunk of verifiedBytes(store, ref, maximum, signal)) {
@@ -579,7 +579,7 @@ async function readCapturedExport(item, state, context, frame, signal, currentEv
   receiptCounts.exports += 1n;
   receiptCounts.rows += counts.total;
   item.wave.keys.forEach((key) => state.exportedKeys.add(nameKey(key)));
-  await frame({
+  const exportMetadata = {
     kind: 'export',
     artifactRef: { ...item.artifactRef },
     sourceIdentityRef: context.sourceIdentityRef,
@@ -592,7 +592,9 @@ async function readCapturedExport(item, state, context, frame, signal, currentEv
     fenceFingerprint: begin.fenceFingerprint,
     rowEncoding: begin.rowEncoding,
     counts: begin.counts,
-  });
+  };
+  await frame(exportMetadata);
+  return exportMetadata;
 }
 
 async function loadInput(inputRef, context, signal) {
@@ -601,6 +603,192 @@ async function loadInput(inputRef, context, signal) {
   const input = await readJson(context.artifactStore, ref, JSON_BYTES, signal);
   const scope = checkInput(input, inputRef, context);
   return { input, inputDigest: ref.contentDigest, scope };
+}
+
+/** Shared review predicate; subjects and captures are already input-bound evidence. */
+function recordEvidence(record, digest, candidates, evidence, sourceIdentityRef, hasSubject) {
+  const supportRefs = [...Object.values(record.semantics), ...Object.values(record.execution),
+    ...(record.newContract ? ['contextRef', 'authRef', 'mappingRef', 'differencesRef']
+      .map((key) => record.newContract[key]) : [])];
+  const support = candidates.find((e) => e.kind === 'record_support'
+    && e.ownerRef === record.ownerRef && hasSubject(e, digest)
+    && supportRefs.every((ref) => hasSubject(e, ref)));
+  const covered = !!support && record.source.sourceIdentityRef === sourceIdentityRef
+    && record.consumers.every((c) => {
+      const e = evidence.get(c.deploymentRef);
+      return e?.kind === 'deployment' && e.sourceIdentityRef === sourceIdentityRef
+        && hasSubject(e, `${c.repo}@${c.commit}:${c.path}:${c.role}`);
+    });
+  const signoff = evidence.get(record.review.reference);
+  const boundSignoff = signoff?.kind === 'owner_signoff'
+    && signoff.sourceIdentityRef === sourceIdentityRef && signoff.ownerRef === record.ownerRef
+    && signoff.reference === record.review.reference && hasSubject(signoff, digest);
+  return {
+    support, covered, boundSignoff, ownerSignoffRef: boundSignoff ? signoff.reference : null,
+  };
+}
+
+function boundDistinctNames(snapshot) {
+  check(Array.isArray(snapshot?.names), 'INVALID_RESPONSE');
+  check(snapshot.names.length <= JSON_BYTES, 'BYTE_LIMIT');
+  let bytes = 0;
+  const seen = new Set();
+  snapshot.names.forEach((name) => {
+    check(hasKeys(name, ['product', 'flagName']) && isText(name.product)
+      && isText(name.flagName), 'INVALID_RESPONSE');
+    bytes += Buffer.byteLength(name.product) + Buffer.byteLength(name.flagName) + 64;
+    check(bytes <= JSON_BYTES, 'BYTE_LIMIT');
+    const key = nameKey(name);
+    check(!seen.has(key), 'INVALID_RESPONSE');
+    seen.add(key);
+  });
+  return snapshot;
+}
+
+/**
+ * Read one record through the existing approved input/envelope/capture chain.
+ * No names source, export RPC, artifact writer or management binding is invoked.
+ * Metadata remains bounded; bulk captures use the existing verified stream reader.
+ */
+export async function createPreparedReadOperation(inputRef, context, signal) {
+  check(context && isText(context.environment) && isId(context.sourceIdentityRef)
+    && typeof context.resolveInput === 'function'
+    && typeof context.artifactStore?.openVerified === 'function'
+    && isId(context.migrationLeadRef) && isDecimal(context.limits?.artifactBytes)
+    && context.limits.artifactBytes !== '0', 'BINDING_UNAVAILABLE');
+  const operation = {
+    ...context,
+    limits: { ...context.limits },
+    [VERIFIED_CAPTURES]: { references: new Set(), bytes: 0 },
+  };
+  const loaded = await loadInput(inputRef, operation, signal);
+  const { input, scope } = loaded;
+  const evidence = new Map();
+  const subjectSets = new Map();
+  let evidenceBytes = 0;
+  for (const ref of input.evidence) {
+    // eslint-disable-next-line no-await-in-loop -- One bounded metadata envelope.
+    const e = await readEvidence(operation, ref, scope, signal);
+    evidenceBytes += Buffer.byteLength(stableJson(e));
+    check(evidenceBytes <= JSON_BYTES, 'BYTE_LIMIT');
+    check(!evidence.has(e.reference));
+    evidence.set(e.reference, e);
+    subjectSets.set(e.reference, new Set(e.subjects));
+  }
+  for (const kind of ['stored', 'source', 'runtime', 'owner']) {
+    const indexed = input.index.sources[kind];
+    const e = evidence.get(indexed.evidenceRef);
+    check(e && e.kind === kind, 'UNRESOLVED');
+    if (kind === 'stored') {
+      check(e.sourceIdentityRef === operation.sourceIdentityRef, 'UNRESOLVED');
+    } else {
+      const snapshot = boundDistinctNames(input.inventoryInputs[kind]);
+      check(snapshot.status === indexed.status && snapshot.evidenceRef === indexed.evidenceRef
+        && snapshot.sourceIdentityRef === e.sourceIdentityRef
+        && snapshot.names.every((n) => subjectSets.get(e.reference).has(nameKey(n))), 'UNRESOLVED');
+    }
+  }
+  const candidates = [...evidence.values()].filter((e) => e.kind === 'record_support');
+  const recordIds = new Set();
+  /** @type {Map<string, Awaited<ReturnType<typeof readCapturedExport>>>} */
+  const exportsByRef = new Map();
+  const exportBindings = new Map();
+  let recordBytes = 0;
+  async function loadRecord(recordId) {
+    check(recordIds.size < 32 && !recordIds.has(recordId), 'BYTE_LIMIT');
+    const entries = input.index.records.filter((entry) => entry.recordId === recordId);
+    check(entries.length === 1, 'UNRESOLVED');
+    const [entry] = entries;
+    const body = await readJson(operation.artifactStore, entry.artifactRef, 65536, signal);
+    check(hasKeys(body, ['schemaVersion', 'record']) && body.schemaVersion === '1');
+    recordBytes += Buffer.byteLength(stableJson(body));
+    check(recordBytes + evidenceBytes <= JSON_BYTES, 'BYTE_LIMIT');
+    const record = importReady(input.index, entry, body.record);
+    const reviewed = recordEvidence(
+      record,
+      entry.recordDigest,
+      candidates,
+      evidence,
+      operation.sourceIdentityRef,
+      (e, subject) => subjectSets.get(e.reference).has(subject),
+    );
+    check(reviewed.covered && reviewed.boundSignoff, 'UNRESOLVED');
+    const exports = input.exports.filter((item) => {
+      check(hasKeys(item, ['artifactRef', 'wave', 'approvalRef']));
+      checkWave(item.wave, input);
+      return item.wave.keys.some((key) => nameKey(key) === nameKey(record.source));
+    });
+    check(exports.length === 1, 'BINDING_MISMATCH');
+    const state = {
+      input,
+      evidence,
+      subjectSets,
+      exportedKeys: new Set(),
+      counts: {
+        exports: 0n, rows: 0n, unavailableTargets: 0n, historicalTargets: 0n,
+      },
+    };
+    const key = stableJson(exports[0].artifactRef);
+    let exportMetadata = exportsByRef.get(key);
+    if (exportMetadata) {
+      check(exportBindings.get(key) === stableJson(exports[0]), 'BINDING_MISMATCH');
+    }
+    if (!exportMetadata) {
+      exportMetadata = await readCapturedExport(
+        exports[0],
+        state,
+        operation,
+        async () => {},
+        signal,
+      );
+      exportsByRef.set(key, exportMetadata);
+      exportBindings.set(key, stableJson(exports[0]));
+    }
+    const result = {
+      ...loaded,
+      record,
+      evidence,
+      captureRef: { ...reviewed.support.capture },
+      exportMetadata,
+      pageRows: exports[0].wave.pageRows,
+      waveKeys: exports[0].wave.keys,
+      context: operation,
+    };
+    recordIds.add(recordId);
+    return result;
+  }
+  return Object.freeze({
+    loadRecord,
+    /** Only refs fully validated by this operation can enter the second pass. */
+    async* rows(artifactRef) {
+      check(exportsByRef.has(stableJson(artifactRef)), 'BINDING_MISMATCH');
+      for await (const frame of readFrames(
+        operation.artifactStore,
+        artifactRef,
+        operation.limits.artifactBytes,
+        signal,
+      )) {
+        if (frame.kind === 'page') {
+          for (const { row, text } of rowSlices(frame.page.payload)) {
+            yield {
+              product: row[3],
+              flagName: row[4],
+              sourceId: row[0],
+              organizationId: row[1],
+              brandId: row[2],
+              sourceRecordDigest: sha256(text),
+            };
+          }
+        }
+      }
+    },
+  });
+}
+
+/** Standalone compatibility entrypoint; batch callers share one explicit operation. */
+export async function loadPreparedRecord(inputRef, recordId, context, signal) {
+  const operation = await createPreparedReadOperation(inputRef, context, signal);
+  return operation.loadRecord(recordId);
 }
 
 async function abortPending(pending) {
@@ -643,23 +831,6 @@ async function beginCandidate(loaded, context, signal) {
     throw error;
   }
   return { pending, frame, state };
-}
-
-function boundDistinctNames(snapshot) {
-  check(Array.isArray(snapshot?.names), 'INVALID_RESPONSE');
-  check(snapshot.names.length <= JSON_BYTES, 'BYTE_LIMIT');
-  let bytes = 0;
-  const seen = new Set();
-  snapshot.names.forEach((name) => {
-    check(hasKeys(name, ['product', 'flagName']) && isText(name.product)
-      && isText(name.flagName), 'INVALID_RESPONSE');
-    bytes += Buffer.byteLength(name.product) + Buffer.byteLength(name.flagName) + 64;
-    check(bytes <= JSON_BYTES, 'BYTE_LIMIT');
-    const key = nameKey(name);
-    check(!seen.has(key), 'INVALID_RESPONSE');
-    seen.add(key);
-  });
-  return snapshot;
 }
 
 async function populateCandidate(job, context, signal) {
@@ -780,25 +951,17 @@ async function populateCandidate(job, context, signal) {
       }
       reviewed = false;
     }
-    const supportRefs = [...Object.values(record.semantics), ...Object.values(record.execution),
-      ...(record.newContract ? ['contextRef', 'authRef', 'mappingRef', 'differencesRef']
-        .map((key) => record.newContract[key]) : [])];
-    const support = (supportByOwnerDigest.get(`${record.ownerRef}:${entry.recordDigest}`) || [])
-      .find((e) => e.kind === 'record_support' && e.ownerRef === record.ownerRef
-        && hasSubject(e, entry.recordDigest) && supportRefs.every((ref) => hasSubject(e, ref)));
-    if (!support || record.source.sourceIdentityRef !== context.sourceIdentityRef
-      || !record.consumers.every((c) => {
-        const e = state.evidence.get(c.deploymentRef);
-        return e?.kind === 'deployment' && e.sourceIdentityRef === context.sourceIdentityRef
-          && hasSubject(e, `${c.repo}@${c.commit}:${c.path}:${c.role}`);
-      })) {
+    const { covered, boundSignoff, ownerSignoffRef } = recordEvidence(
+      record,
+      entry.recordDigest,
+      supportByOwnerDigest.get(`${record.ownerRef}:${entry.recordDigest}`) || [],
+      state.evidence,
+      context.sourceIdentityRef,
+      hasSubject,
+    );
+    if (!covered) {
       reviewed = false;
     }
-    const signoff = state.evidence.get(record.review.reference);
-    const boundSignoff = signoff?.kind === 'owner_signoff'
-      && signoff.sourceIdentityRef === context.sourceIdentityRef
-      && signoff.ownerRef === record.ownerRef
-      && signoff.reference === record.review.reference && hasSubject(signoff, entry.recordDigest);
     const key = nameKey(record.source);
     if (mappings.has(key)) {
       reviewed = false;
@@ -819,7 +982,7 @@ async function populateCandidate(job, context, signal) {
       artifactRef: { ...entry.artifactRef },
       disposition: record.disposition,
       review: reviewed ? 'reviewed' : 'unresolved',
-      ownerSignoffRef: boundSignoff ? signoff.reference : null,
+      ownerSignoffRef,
     });
   }
   const names = new Set();

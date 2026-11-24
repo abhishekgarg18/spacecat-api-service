@@ -19,8 +19,110 @@ import {
 } from './ledger.js';
 import { exportWave, isDecimal } from './export.js';
 import { candidateSummary, reconciliationFailure } from './reconcile.js';
+import { normalizeCommandResult, snapshotReportReference } from './receipts.js';
+import { preapplyDryRun } from './dry-run.js';
+import { applyPreparedIntent } from './apply.js';
+import { verifyAppliedIntent } from './verify.js';
 
 const EXTENSIONS = ['dry-run', 'apply', 'verify'];
+
+function migrationCommandOptions(name) {
+  if (name === 'dry-run') {
+    return {
+      'input-ref': { type: 'string' }, 'record-id': { type: 'string', multiple: true },
+    };
+  }
+  if (name === 'apply') {
+    return {
+      'intent-ref': { type: 'string' },
+      'root-ref': { type: 'string' },
+      reason: { type: 'string' },
+      resume: { type: 'boolean' },
+    };
+  }
+  return { 'intent-ref': { type: 'string' }, 'apply-ref': { type: 'string' } };
+}
+
+/** Only an opaque triple is accepted here, never a path, URL, token or payload. */
+function commandReference(value) {
+  requireThat(
+    typeof value === 'string' && Buffer.byteLength(value) <= 512,
+    'INVALID_INPUT',
+    'cli',
+  );
+  try {
+    return snapshotReportReference(JSON.parse(value));
+  } catch {
+    throw new MigrationError('cli', 'INVALID_INPUT');
+  }
+}
+
+/**
+ * Explicit existing commands seam. Construction/import performs no I/O, login,
+ * credential discovery or registration. runCli remains UNBOUND by default.
+ * @param {{context: import('./dry-run.js').PreparedContext,
+ * management: import('./apply.js').ApplyManagement,
+ * journalBytes:number,batchRows?:number}} bindings
+ */
+export function createMigrationCommands(bindings) {
+  requireThat(bindings?.context && bindings.management, 'BINDING_UNAVAILABLE', 'cli');
+  return EXTENSIONS.map((name) => ({
+    name,
+    async execute({ argv, signal }) {
+      let parsed;
+      try {
+        parsed = parseArgs({
+          args: argv,
+          allowPositionals: false,
+          tokens: true,
+          options: migrationCommandOptions(name),
+        });
+      } catch {
+        throw new MigrationError('cli', 'INVALID_INPUT');
+      }
+      const seen = new Set();
+      for (const token of parsed.tokens) {
+        if (token.kind === 'option') {
+          requireThat(token.name === 'record-id' || !seen.has(token.name), 'INVALID_INPUT', 'cli');
+          seen.add(token.name);
+        }
+      }
+      const { values } = parsed;
+      if (name === 'dry-run') {
+        requireThat(isId(values['input-ref']) && Array.isArray(values['record-id'])
+          && values['record-id'].length > 0 && values['record-id'].length <= 32
+          && values['record-id'].every(isId), 'INVALID_INPUT', 'cli');
+        return preapplyDryRun(
+          values['input-ref'],
+          values['record-id'],
+          bindings.context,
+          bindings.management,
+          { signal },
+        );
+      }
+      const intent = commandReference(values['intent-ref']);
+      if (name === 'apply') {
+        requireThat(typeof values.reason === 'string', 'INVALID_INPUT', 'cli');
+        return applyPreparedIntent(intent, bindings.context, bindings.management, {
+          mode: values.resume ? 'resume' : 'apply',
+          reason: values.reason,
+          journalBytes: bindings.journalBytes,
+          ...(bindings.batchRows === undefined ? {} : { batchRows: bindings.batchRows }),
+          ...(values['root-ref'] !== undefined
+            ? { rootCheckpointRef: commandReference(values['root-ref']) } : {}),
+          signal,
+        });
+      }
+      return verifyAppliedIntent(
+        intent,
+        commandReference(values['apply-ref']),
+        bindings.context,
+        bindings.management,
+        { signal },
+      );
+    },
+  }));
+}
 
 export async function readLedger(path, openLedger = open) {
   // eslint-disable-next-line no-bitwise -- Native fs.open combines standard mode flags.
@@ -90,6 +192,13 @@ export async function runCli(argv, dependencies = {}) {
         signal: dependencies.signal,
       });
 
+      if (result && Object.hasOwn(result, 'status')) {
+        const normalized = normalizeCommandResult(result);
+        output({ stage: 'cli', ...normalized });
+        return normalized.status === 'complete' ? 0 : 1;
+      }
+
+      // Preserve the legacy count projection, including ignored private fields.
       requireThat(result && isDecimal(result.count), 'INVALID_RESPONSE', 'cli');
 
       output({ stage: 'cli', code: 'COMPLETE', count: result.count });
@@ -110,11 +219,22 @@ export async function runCli(argv, dependencies = {}) {
     let summary;
 
     if (command === 'ledger' && subcommand === 'reconcile' && positionals.length === 2) {
-      requireThat(isId(values['input-ref']) && !values.ledger && !values['wave-ref'], 'INVALID_INPUT', 'cli');
+      requireThat(
+        isId(values['input-ref']) && !values.ledger && !values['wave-ref'],
+        'INVALID_INPUT',
+        'cli',
+      );
       requireThat(typeof dependencies.reconcile === 'function', 'BINDING_UNAVAILABLE', 'ledger');
-      summary = candidateSummary(await dependencies.reconcile(values['input-ref'], { signal: dependencies.signal }));
+      summary = candidateSummary(await dependencies.reconcile(
+        values['input-ref'],
+        { signal: dependencies.signal },
+      ));
     } else if (command === 'ledger' && subcommand === 'validate' && positionals.length === 2) {
-      requireThat(typeof values.ledger === 'string' && !values['wave-ref'] && !values['input-ref'], 'INVALID_INPUT', 'cli');
+      requireThat(
+        typeof values.ledger === 'string' && !values['wave-ref'] && !values['input-ref'],
+        'INVALID_INPUT',
+        'cli',
+      );
 
       const index = validateLedger(await (dependencies.loadLedger || readLedger)(values.ledger));
 
@@ -151,14 +271,25 @@ export async function runCli(argv, dependencies = {}) {
         };
       } else
         if (command === 'export' && positionals.length === 1) {
-          requireThat(isId(values['wave-ref']) && !values.ledger && !values['input-ref'], 'INVALID_INPUT', 'cli');
+          requireThat(
+            isId(values['wave-ref']) && !values.ledger && !values['input-ref'],
+            'INVALID_INPUT',
+            'cli',
+          );
 
           if (typeof dependencies.exportApprovedWave === 'function') {
-            const candidate = candidateSummary(await dependencies.exportApprovedWave(values['wave-ref'], { signal: dependencies.signal }));
+            const candidate = candidateSummary(await dependencies.exportApprovedWave(
+              values['wave-ref'],
+              { signal: dependencies.signal },
+            ));
             requireThat(candidate.manifest, 'INVALID_RESPONSE', 'export');
             summary = { ...candidate, stage: 'export', code: 'VALIDATED' };
           } else {
-            requireThat(typeof dependencies.loadWave === 'function', 'BINDING_UNAVAILABLE', 'export');
+            requireThat(
+              typeof dependencies.loadWave === 'function',
+              'BINDING_UNAVAILABLE',
+              'export',
+            );
 
             const wave = await dependencies.loadWave(values['wave-ref']);
 

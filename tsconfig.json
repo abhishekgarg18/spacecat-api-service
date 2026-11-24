@@ -21,6 +21,10 @@
     "types": ["node"]
   },
   "include": [
+    "tools/feature-flag-migration/receipts.js",
+    "tools/feature-flag-migration/dry-run.js",
+    "tools/feature-flag-migration/apply.js",
+    "tools/feature-flag-migration/verify.js",
     "src/controllers/feature-flag-service/http.js",
     "src/controllers/feature-flag-service/definitions.js",
     "src/controllers/feature-flag-service/prefixes.js",
