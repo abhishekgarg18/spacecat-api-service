@@ -690,49 +690,35 @@ function tagFilterParams(query) {
  * only the full tag path is supported — so there is no `categoryId` to alias here; this
  * is a deliberate divergence from sibling routes, not an oversight.
  *
- * At most ONE of the four may be supplied: Semrush cannot yet AND these facets
- * independently against this element (see {@link buildSharedFacetFilter} in
- * market-tracking-trends.js) — allowing two at once would silently OR them together
- * rather than erroring, which is misleading, so this is rejected outright until that
- * upstream gap is closed.
+ * `category`, `origin`, `source`, `type` (and `tag` when `allowTag` is true) are merged
+ * into a single `CBF_tags` OR-block (`out.categories`), matching the Semrush MFE's OR
+ * tag-filter semantics.
  *
- * `intent` and `topic` have independent `CBF_intent`/`CBF_topic` filters — no
- * mutual-exclusion constraint with each other or with the four facets above.
- * Market Tracking accepts repeated `topic` and `category` values, each dimension
- * matched in its own OR block. Repeated categories still count as ONE facet.
- * Market Tracking also opts `tag` into this exclusive facet group; Competitor Summary does not.
+ * `intent` and `topic` have independent `CBF_intent`/`CBF_topic` filters — AND-ed with
+ * the merged tag OR-block above.
  *
  * @param {object} query - Extracted query params.
  * @param {object} [options] - Route-specific facet support.
- * @param {boolean} [options.allowTag=false] - Accept `tag` on market-tracking-trends only.
+ * @param {boolean} [options.allowTag=false] - Accept `tag` in the merged OR-block.
  * @returns {{ categories?: string[], intent?: string, topic?: string|string[] }}
- * @throws {ErrorWithStatusCode} 400 (`code: 'multipleFacetFilters'`) when more than
- *   one of `category`/`origin`/`source`/`type` is supplied.
  */
 function facetFilterParams(query, { allowTag = false } = {}) {
   const categories = [...new Set((Array.isArray(query?.category)
     ? query.category : [query?.category])
     .filter((value) => typeof value === 'string')
     .map((value) => value.trim()).filter((value) => value && value !== 'all'))];
-  const facetNames = ['category', 'origin', 'source', 'type'];
-  const tag = typeof query?.tag === 'string' ? query.tag.trim() : '';
-  if (allowTag && tag && tag !== 'all') {
-    facetNames.push('tag');
+  const singleFacetNames = ['origin', 'source', 'type'];
+  if (allowTag) {
+    singleFacetNames.push('tag');
   }
-  const facets = facetNames
-    .filter((key) => (key === 'category' ? categories.length > 0 : hasText(query?.[key])));
-  if (facets.length > 1) {
-    const error = new ErrorWithStatusCode(
-      `Only one of ${facetNames.join(', ')} may be provided at a time (received: ${facets.join(', ')})`,
-      400,
-    );
-    error.code = 'multipleFacetFilters';
-    throw error;
-  }
+  const singleFacetValues = singleFacetNames
+    .map((key) => (typeof query?.[key] === 'string' ? query[key].trim() : ''))
+    .filter((value) => value && value !== 'all');
+  const mergedTags = [...new Set([...categories, ...singleFacetValues])];
 
   const out = {};
-  if (facets.length === 1) {
-    out.categories = facets[0] === 'category' ? categories : [String(query[facets[0]]).trim()];
+  if (mergedTags.length > 0) {
+    out.categories = mergedTags;
   }
   if (hasText(query?.intent)) {
     out.intent = String(query.intent).trim();
@@ -3306,6 +3292,11 @@ export default function ElementsController(context, log, env) {
         startDate: hasText(startDate) ? startDate : undefined,
         endDate: hasText(endDate) ? endDate : undefined,
         projectIds,
+        category: query.categoryId || query.category,
+        type: query.type,
+        origin: query.origin,
+        source: query.source,
+        tag: query.tag,
         ...tagFilterParams(query),
         brandName: resolveBrandFilterName(brand, log, 'listTopicPrompts'),
       });
@@ -3384,6 +3375,11 @@ export default function ElementsController(context, log, env) {
         startDate: hasText(startDate) ? startDate : undefined,
         endDate: hasText(endDate) ? endDate : undefined,
         projectIds,
+        category: query.categoryId || query.category,
+        type: query.type,
+        origin: query.origin,
+        source: query.source,
+        tag: query.tag,
         ...tagFilterParams(query),
         brandName: resolveBrandFilterName(brand, log, 'listTopicCitedSources'),
       });
@@ -3772,12 +3768,11 @@ export default function ElementsController(context, log, env) {
    * (default: 28-day trailing window), `model`/`platform` (default search-gpt),
    * `projectId`/`project_id` (CSV of Semrush project UUIDs to scope to;
    * absent → aggregate across every project the brand owns), `siteId`/`site_id`
-   * (cross-check only — must belong to `:brandId`). Also: at most ONE of
-   * `category`/`origin`/`source`/`type` (each a full, pre-formatted `CBF_tags` value,
-   * e.g. `category__Foo__Foo`, `origin__human` — forwarded verbatim; 400
-   * `multipleFacetFilters` if more than one is supplied), plus independent single
-   * value `intent` (→ `CBF_intent`) and repeatable `topic` (→ `CBF_topic`, OR). See
-   * {@link facetFilterParams}.
+   * (cross-check only — must belong to `:brandId`). Also: any combination of
+   * `category`/`origin`/`source`/`type`/`tag` (each a full, pre-formatted `CBF_tags`
+   * value, e.g. `category__Foo__Foo`, `origin__human` — merged into one `CBF_tags` OR
+   * block), plus independent single value `intent` (→ `CBF_intent`) and repeatable
+   * `topic` (→ `CBF_topic`, OR). See {@link facetFilterParams}.
    */
   /* c8 ignore start -- market-tracking-trends POC endpoint; unit tests intentionally deferred */
   const getMarketTrackingTrends = async (ctx) => {

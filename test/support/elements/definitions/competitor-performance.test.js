@@ -179,7 +179,7 @@ describe('Competitor Performance definitions', () => {
         .to.throw('at least one model');
     });
 
-    it('ANDs dedicated prompt filters with existing model, project, tag and date filters', () => {
+    it('merges category and prompt tag filters into one CBF_tags OR block alongside model, project, tag and date filters', () => {
       const payload = buildCompetitorPerformancePayload({
         ...FILTERS,
         tags: ['category__Existing'],
@@ -197,11 +197,17 @@ describe('Competitor Performance definitions', () => {
           { op: 'or', filters: [eq('search-gpt', 'CBF_model')] },
           { op: 'or', filters: [eq('category__Existing')] },
           { op: 'or', filters: [eq('informational', 'CBF_intent')] },
-          { op: 'or', filters: [eq('type__branded')] },
-          { op: 'or', filters: [eq('origin__human')] },
-          { op: 'or', filters: [eq('source__semrush')] },
-          { op: 'or', filters: [eq('tag__Furniture')] },
-          { op: 'or', filters: [eq('category__Furniture__Sofas'), eq('category__Tables, Chairs')] },
+          {
+            op: 'or',
+            filters: [
+              eq('category__Furniture__Sofas'),
+              eq('category__Tables, Chairs'),
+              eq('type__branded'),
+              eq('origin__human'),
+              eq('source__semrush'),
+              eq('tag__Furniture'),
+            ],
+          },
           ...DATE_NODES,
         ],
       });

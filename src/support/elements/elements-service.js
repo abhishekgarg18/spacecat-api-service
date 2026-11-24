@@ -11,7 +11,7 @@
  */
 
 import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
-import { buildFacetedTagFilters } from './definitions/prompts.js';
+import { buildMergedTagOrFilters } from './definitions/prompts.js';
 import { ELEMENT_IDS } from './element-ids.js';
 import { ElementsTransportError } from './errors.js';
 import { PromptExecutionsDto } from '../../dto/prompt-executions.js';
@@ -200,12 +200,16 @@ function normalizeCitedDomain(url) {
  *   {@link getTopicCitedSources} (`tagPaths`/`category`).
  * @returns {boolean}
  */
-function matchesTagFilter(rowTags, { tagPaths, category } = {}) {
+function matchesTagFilter(rowTags, {
+  tagPaths, category, type, origin, source, tag,
+} = {}) {
   const contains = ({ val }) => {
     const escaped = String(val).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return new RegExp(`(?:^|,)\\s*${escaped}\\s*(?=__|,|$)`).test(String(rowTags ?? ''));
   };
-  return buildFacetedTagFilters({ tagPaths, category }).every(
+  return buildMergedTagOrFilters({
+    tagPaths, category, promptTags: [type, origin, source, tag],
+  }).every(
     (filter) => (filter.op === 'or' ? filter.filters.some(contains) : contains(filter)),
   );
 }

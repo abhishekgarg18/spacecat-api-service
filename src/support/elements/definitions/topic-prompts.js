@@ -12,8 +12,9 @@
 
 import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { buildModelFilter, resolveElementModel } from '../constants.js';
+import { derivePreviousPeriod } from './kpi-headlines.js';
 import {
-  buildFacetedTagFilters, buildIntentFilters, buildTopicFilters, buildPromptTagFilters,
+  buildIntentFilters, buildTopicFilters, buildMergedTagOrFilters,
 } from './prompts.js';
 
 /**
@@ -63,7 +64,11 @@ import {
 const NO_POSITION = -1;
 
 function toNumberOrNull(value) {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  if (value === null || value === undefined || value === '') {
+    return null;
+  }
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : null;
 }
 
 /**
@@ -131,7 +136,6 @@ export function buildTopicPromptsPayload({
   // Topic scoping: the bare topic name on CBF_topic (verified live). Absent → all topics.
   advancedFilters.push(...buildTopicFilters(topic));
   advancedFilters.push(...buildIntentFilters(intent));
-  advancedFilters.push(...buildPromptTagFilters(type, origin, source, tag));
   // Project scoping: CBF_project (one or more Semrush project ids), inside its own `or` block.
   const ids = Array.isArray(projectIds) && projectIds.length > 0
     ? projectIds
@@ -142,13 +146,23 @@ export function buildTopicPromptsPayload({
       filters: ids.map((id) => ({ op: 'eq', val: id, col: 'CBF_project' })),
     });
   }
-  advancedFilters.push(...buildFacetedTagFilters({ tagPaths, category }));
+  advancedFilters.push(...buildMergedTagOrFilters({
+    tagPaths,
+    category,
+    promptTags: [type, origin, source, tag],
+  }));
 
   const filters = { advanced: { op: 'and', filters: advancedFilters } };
   // Only send a date window when the caller provided one; otherwise let the element
   // apply its own default (sending a half-open range risks an ignored filter).
   if (startDate && endDate) {
-    filters.simple = { start_date: startDate, end_date: endDate };
+    const { comparisonStartDate, comparisonEndDate } = derivePreviousPeriod(startDate, endDate);
+    filters.simple = {
+      start_date: startDate,
+      end_date: endDate,
+      comparison_start_date: comparisonStartDate,
+      comparison_end_date: comparisonEndDate,
+    };
   }
 
   return {
@@ -192,6 +206,9 @@ export function transformTopicPromptsResponse(raw) {
       mentions: Number(row?.mentions) || 0,
       citations: Number(row?.citations) || 0,
       visibility: Number(row?.visibility) || 0,
+      mentionsComparison: toNumberOrNull(row?.mentions_comparison),
+      citationsComparison: toNumberOrNull(row?.citations_comparison),
+      visibilityComparison: toNumberOrNull(row?.visibility_comparison),
       // -1 is the "not ranked" sentinel → null so consumers don't treat it as a rank.
       position: position === NO_POSITION ? null : position,
       sentiment: toNumberOrNull(row?.sentiment),

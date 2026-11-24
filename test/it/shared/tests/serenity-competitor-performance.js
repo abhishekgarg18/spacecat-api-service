@@ -399,14 +399,14 @@ export default function competitorPerformanceIntegrationTests(
             ],
           },
           { op: 'or', filters: [eq('informational', 'CBF_intent')] },
-          { op: 'or', filters: [eq('type__branded')] },
-          { op: 'or', filters: [eq('origin__human')] },
-          { op: 'or', filters: [eq('source__semrush')] },
-          { op: 'or', filters: [eq('tag__Furniture')] },
           {
             op: 'or',
             filters: [
               eq('category__Living Room Furniture Retail__Small Space Living Room Furniture'),
+              eq('type__branded'),
+              eq('origin__human'),
+              eq('source__semrush'),
+              eq('tag__Furniture'),
             ],
           },
           { op: 'gte', val: '2026-11-01', col: 'CBF_date__start' },

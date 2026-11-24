@@ -83,7 +83,54 @@ describe('topics-insights aggregation', () => {
       expect(a.promptCount).to.equal(2);
       expect(a.brandMentions).to.equal(30);
       expect(a.brandCitations).to.equal(12);
+      expect(a.previousBrandMentions).to.equal(null);
+      expect(a.previousBrandCitations).to.equal(null);
+      expect(a.previousAverageVisibilityScore).to.equal(null);
       expect(a.volume).to.equal(300);
+    });
+
+    it('aggregates preceding-period mentions, citations and visibility when comparison fields are present', () => {
+      const [topic] = aggregateTopicsFromPrompts([
+        row({
+          topic: 'A',
+          mentions: 10,
+          citations: 4,
+          visibility: 80,
+          mentionsComparison: 6,
+          citationsComparison: 2,
+          visibilityComparison: 60,
+        }),
+        row({
+          topic: 'A',
+          prompt: 'p2',
+          mentions: 5,
+          citations: 2,
+          visibility: 40,
+          mentionsComparison: 4,
+          citationsComparison: 1,
+          visibilityComparison: 20,
+        }),
+      ]);
+      expect(topic.previousBrandMentions).to.equal(10);
+      expect(topic.previousBrandCitations).to.equal(3);
+      expect(topic.previousAverageVisibilityScore).to.equal(40);
+    });
+
+    it('averages previousAverageVisibilityScore only over rows that have comparison data', () => {
+      const [topic] = aggregateTopicsFromPrompts([
+        row({
+          topic: 'A',
+          visibility: 80,
+          visibilityComparison: 60,
+        }),
+        row({
+          topic: 'A',
+          prompt: 'p2',
+          visibility: 40,
+          visibilityComparison: null,
+        }),
+      ]);
+      expect(topic.previousAverageVisibilityScore).to.equal(60);
     });
 
     it('counts prompt/market pairs once across models while retaining all rows and metrics', () => {

@@ -96,6 +96,12 @@ export function aggregateTopicsFromPrompts(promptRows) {
         promptKeys: new Set(),
         brandMentions: 0,
         brandCitations: 0,
+        prevMentionsSum: 0,
+        prevMentionsN: 0,
+        prevCitationsSum: 0,
+        prevCitationsN: 0,
+        prevVisSum: 0,
+        prevVisN: 0,
         volume: 0,
         visSum: 0,
         posSum: 0,
@@ -110,6 +116,18 @@ export function aggregateTopicsFromPrompts(promptRows) {
     agg.promptKeys.add(JSON.stringify([r.prompt, r.region]));
     agg.brandMentions += Number(r.mentions) || 0;
     agg.brandCitations += Number(r.citations) || 0;
+    if (typeof r.mentionsComparison === 'number' && Number.isFinite(r.mentionsComparison)) {
+      agg.prevMentionsSum += r.mentionsComparison;
+      agg.prevMentionsN += 1;
+    }
+    if (typeof r.citationsComparison === 'number' && Number.isFinite(r.citationsComparison)) {
+      agg.prevCitationsSum += r.citationsComparison;
+      agg.prevCitationsN += 1;
+    }
+    if (typeof r.visibilityComparison === 'number' && Number.isFinite(r.visibilityComparison)) {
+      agg.prevVisSum += r.visibilityComparison;
+      agg.prevVisN += 1;
+    }
     agg.volume += Number(r.volume) || 0;
     agg.visSum += Number(r.visibility) || 0;
     if (typeof r.position === 'number' && Number.isFinite(r.position)) {
@@ -128,6 +146,9 @@ export function aggregateTopicsFromPrompts(promptRows) {
       promptCount: a.promptKeys.size,
       brandMentions: a.brandMentions,
       brandCitations: a.brandCitations,
+      previousBrandMentions: a.prevMentionsN ? a.prevMentionsSum : null,
+      previousBrandCitations: a.prevCitationsN ? a.prevCitationsSum : null,
+      previousAverageVisibilityScore: a.prevVisN ? round2(a.prevVisSum / a.prevVisN) : null,
       volume: a.volume,
       // A topic is only created when a row is pushed, so the denominator is nonzero.
       averageVisibilityScore: round2(a.visSum / a.prompts.length),

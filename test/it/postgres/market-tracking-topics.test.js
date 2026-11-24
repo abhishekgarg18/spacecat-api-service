@@ -449,7 +449,7 @@ describe('Brand Presence topic, intent, category and branding query parameters',
   });
 
   ['category', 'origin', 'source', 'type'].forEach((facet) => {
-    it(`market-tracking-trends rejects tag combined with ${facet} without vendor calls`, async () => {
+    it(`market-tracking-trends merges tag combined with ${facet} into a single CBF_tags OR block`, async () => {
       const query = new URLSearchParams({
         tag: 'tag__parent__child',
         [facet]: `${facet}__value`,
@@ -457,9 +457,21 @@ describe('Brand Presence topic, intent, category and branding query parameters',
       const response = await ctx.httpClient.s2sSentimentRead.get(
         `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity/brand-presence/market-tracking-trends?${query}`,
       );
-      expect(response.status).to.equal(400);
-      expect(response.body.error).to.equal('multipleFacetFilters');
-      expect(elementCalls).to.deep.equal([]);
+      expect(response.status).to.equal(200);
+      const metricCalls = elementCalls
+        .filter((call) => call.elementId !== ELEMENT_IDS.BRAND_URLS);
+      expect(metricCalls.length).to.be.greaterThan(0);
+      for (const { payload } of metricCalls) {
+        const { filters } = payload.filters.advanced;
+        const tagFilters = filters.filter((filter) => filter.filters?.some((f) => f.col === 'CBF_tags'));
+        expect(tagFilters).to.deep.equal([{
+          op: 'or',
+          filters: [
+            { op: 'eq', val: `${facet}__value`, col: 'CBF_tags' },
+            { op: 'eq', val: 'tag__parent__child', col: 'CBF_tags' },
+          ],
+        }]);
+      }
     });
   });
 });

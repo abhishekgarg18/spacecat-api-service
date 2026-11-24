@@ -2789,6 +2789,24 @@ describe('ElementsController', () => {
       expect(params.topic).to.equal('Living Room & Sofas');
     });
 
+    it('forwards combined category and prompt tag facets to getTopicCitedSources', async () => {
+      const ctx = citedSourcesCtx(
+        'Sofas',
+        '?category=category__Brand&type=type__branded&origin=origin__human&source=source__semrush&tag=tag__custom__vip',
+      );
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      const res = await ctrl.listTopicCitedSources(ctx);
+      expect(res.status).to.equal(200);
+      const [, params] = serviceStub.getTopicCitedSources.firstCall.args;
+      expect(params).to.include({
+        category: 'category__Brand',
+        type: 'type__branded',
+        origin: 'origin__human',
+        source: 'source__semrush',
+        tag: 'tag__custom__vip',
+      });
+    });
+
     it('returns 400 when the date range is malformed', async () => {
       const ctx = citedSourcesCtx('Sofas', '?startDate=not-a-date&endDate=2026-08-29');
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
@@ -3902,6 +3920,24 @@ describe('ElementsController', () => {
       expect(params).not.to.have.property('tagPaths');
     });
 
+    it('forwards combined category and prompt tag facets to getTopicPrompts', async () => {
+      const ctx = topicsCtx({
+        url: promptsUrlForTopic('?category=category__Brand&type=type__branded&origin=origin__human&source=source__semrush&tag=tag__custom__vip'),
+        params: { topicId: encodeURIComponent(TOPIC) },
+      });
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      const res = await ctrl.listTopicPrompts(ctx);
+      expect(res.status).to.equal(200);
+      const [, params] = serviceStub.getTopicPrompts.firstCall.args;
+      expect(params).to.include({
+        category: 'category__Brand',
+        type: 'type__branded',
+        origin: 'origin__human',
+        source: 'source__semrush',
+        tag: 'tag__custom__vip',
+      });
+    });
+
     it('passes the brand display name to getTopicPrompts as brandName (CBF_brand)', async () => {
       const ctx = topicsCtx({
         url: promptsUrlForTopic('?tagPath=category__Furniture&tagFilterMode=elements-faceted-v1'),
@@ -4171,7 +4207,7 @@ describe('ElementsController', () => {
       });
 
       ['category', 'origin', 'source', 'type'].forEach((facet) => {
-        it(`market-tracking-trends rejects tag combined with ${facet} before fetching metrics`, async () => {
+        it(`market-tracking-trends merges tag combined with ${facet} into categories OR list`, async () => {
           const query = new URLSearchParams({
             tag: 'tag__parent__child',
             [facet]: `${facet}__value`,
@@ -4179,13 +4215,13 @@ describe('ElementsController', () => {
           const ctx = bpCtx('market-tracking-trends', `?${query}`);
           const response = await ElementsController(ctx, fakeLog(), ENV)
             .getMarketTrackingTrends(ctx);
-          expect(response.status).to.equal(400);
-          expect((await readBody(response)).error).to.equal('multipleFacetFilters');
-          expect(serviceStub.getMarketTrackingTrends).not.to.have.been.called;
+          expect(response.status).to.equal(200);
+          expect(serviceStub.getMarketTrackingTrends.firstCall.args[1].categories)
+            .to.deep.equal([`${facet}__value`, 'tag__parent__child']);
         });
       });
 
-      it('market-tracking-trends normalizes repeated categories and still rejects competing facets', async () => {
+      it('market-tracking-trends normalizes repeated categories and merges additional facets', async () => {
         const query = new URLSearchParams();
         [' category__Furniture ', 'category__Outdoor', 'category__Furniture', '', 'all']
           .forEach((category) => query.append('category', category));
@@ -4196,11 +4232,12 @@ describe('ElementsController', () => {
           .to.deep.equal(['category__Furniture', 'category__Outdoor']);
 
         query.set('origin', 'origin__human');
-        const bad = bpCtx('market-tracking-trends', `?${query}`);
-        const rejected = await ElementsController(bad, fakeLog(), ENV).getMarketTrackingTrends(bad);
-        expect(rejected.status).to.equal(400);
-        expect((await readBody(rejected)).error).to.equal('multipleFacetFilters');
-        expect(serviceStub.getMarketTrackingTrends).to.have.been.calledOnce;
+        const combined = bpCtx('market-tracking-trends', `?${query}`);
+        const mergedRes = await ElementsController(combined, fakeLog(), ENV)
+          .getMarketTrackingTrends(combined);
+        expect(mergedRes.status).to.equal(200);
+        expect(serviceStub.getMarketTrackingTrends.secondCall.args[1].categories)
+          .to.deep.equal(['category__Furniture', 'category__Outdoor', 'origin__human']);
       });
 
       it('market-tracking-trends omits granularity when absent and rejects an unknown value', async () => {
@@ -4322,15 +4359,12 @@ describe('ElementsController', () => {
         expect(params.categories).to.deep.equal(['category__Foo__Foo']);
       });
 
-      it('market-tracking-trends rejects more than one of category/origin/source/type with a 400', async () => {
+      it('market-tracking-trends merges more than one of category/origin/source/type into categories', async () => {
         const ctx = bpCtx('market-tracking-trends', '?category=category__Foo__Foo&origin=origin__human');
         const res = await ElementsController(ctx, fakeLog(), ENV).getMarketTrackingTrends(ctx);
-        expect(res.status).to.equal(400);
-        const body = await readBody(res);
-        expect(body.error).to.equal('multipleFacetFilters');
-        expect(body.message).to.match(/Only one of category, origin, source, type/);
-        expect(body.message).to.match(/received: category, origin/);
-        expect(serviceStub.getMarketTrackingTrends.called).to.equal(false);
+        expect(res.status).to.equal(200);
+        expect(serviceStub.getMarketTrackingTrends.lastCall.args[1].categories)
+          .to.deep.equal(['category__Foo__Foo', 'origin__human']);
       });
 
       it('market-tracking-trends omits categories/intent/topic when none are supplied', async () => {
@@ -4531,15 +4565,18 @@ describe('ElementsController', () => {
         );
       });
 
-      it('sentiment comparison rejects unsupported tag-facet intersections instead of false zeroes', async () => {
+      it('sentiment comparison merges multiple tag facets into categories OR list', async () => {
         const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&groupBy=brand'
           + '&origin=origin__human&type=type__branded');
         const response = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
-        expect(response.status).to.equal(400);
-        const body = await response.json();
-        expect(body.error).to.equal('multipleFacetFilters');
-        expect(body.message).to.include('received: origin, type');
-        expect(serviceStub.getSentimentLeaderboard).not.to.have.been.called;
+        expect(response.status).to.equal(200);
+        expect(serviceStub.getSentimentLeaderboard).to.have.been.calledOnceWithExactly(
+          SUB_WORKSPACE_ID,
+          sinon.match({
+            projectIds: [PROJECT_ID_A],
+            category: ['origin__human', 'type__branded'],
+          }),
+        );
       });
 
       it('sentiment comparison accepts the categoryId alias but still rejects unsupported facets', async () => {

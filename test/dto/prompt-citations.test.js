@@ -77,12 +77,22 @@ import { ElementsTransportError } from '../../src/support/elements/errors.js';
       });
     });
 
+    ['', '   ', null, undefined].forEach((missingDomain) => {
+      it(`derives lowercased domain from url when upstream domain is ${JSON.stringify(missingDomain)}`, () => {
+        const result = toJSON({
+          blocks: { data: [{ ...row, domain: missingDomain, url: 'https://WWW.Example.COM/path' }] },
+        }, params);
+        expect(result[citationType]).to.deep.equal([
+          { ...row, domain: 'example.com', url: 'https://WWW.Example.COM/path' },
+        ]);
+      });
+    });
+
     [
       { category: undefined },
       { category: {} },
-      { domain: '' },
-      { domain: ' ' },
       { domain: 12 },
+      { domain: '', url: 'invalid-url' },
       { stability: null },
       { stability: ' ' },
       { times_cited: '1' },

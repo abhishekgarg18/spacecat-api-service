@@ -4203,11 +4203,10 @@ v2-serenity-brand-presence-sentiment-overview:
       It supports dates, `model`/`platform`, owned `projectId`, `category`/`categoryId`
       and `topic`, `intent`, `origin`, `source`, `type` (branding) and `tag` filters.
       All filters apply identically to both competitor discovery and every brand's
-      sentiment counts. Only one of `category`/`categoryId`, `origin`, `source`,
-      `type` and `tag` may be selected at a time: Semrush cannot intersect these
-      `CBF_tags` facets, so unsupported combinations return HTTP 400 rather than
-      false zeroes. That facet can be combined with `topic` and `intent`, with OR
-      within category/topic selections and AND with topic and intent.
+      sentiment counts. Any combination of `category`/`categoryId`, `origin`,
+      `source`, `type` and `tag` is merged into a single `CBF_tags` OR group
+      (matching the Semrush MFE), and AND-ed with independent `topic` and `intent`
+      filters.
       Origin, source, type and tag take complete tag IDs (for example
       `origin__human`, `source__semrush`, `type__branded` and `tag__Campaign`);
       intent takes a raw value such as `commercial`. Direct `region` filters return HTTP 400.
@@ -4383,10 +4382,12 @@ v2-serenity-brand-presence-sentiment-overview:
         description: |
           Single complete filter-dimensions tag ID, for example
           `tag__parent__child`, not a tag UUID. Forwarded without adding or
-          stripping a prefix as exact `CBF_tags` equality in a one-item OR
-          group. Omitted, blank or `all` adds no tag filter. Existing query
-          parameters remain unchanged. KPI main and comparison periods share
-          this filter; the source-visibility brand-URL lookup remains unfiltered.
+          stripping a prefix as exact `CBF_tags` equality, merged into the
+          shared `CBF_tags` OR group with any `category`, `type`, `origin` and
+          `source` filters. Omitted, blank or `all` adds no tag filter. Existing
+          query parameters remain unchanged. KPI main and comparison periods
+          share this filter; the source-visibility brand-URL lookup remains
+          unfiltered.
         schema: { type: string }
       - &brandPresenceTypeParameter
         name: type
@@ -4395,10 +4396,11 @@ v2-serenity-brand-presence-sentiment-overview:
         description: |
           Single full prompt branding tag path, for example `type__branded`
           or `type__non-branded`. Forwarded without adding or stripping the
-          prefix and matched with exact `CBF_tags` equality in a one-item OR
-          group. Omitted, blank or `all` means no branding filter. Existing
-          model, date, project, topic, intent and brand filters still apply.
-          KPI main and comparison periods share the same branding filter.
+          prefix and matched with exact `CBF_tags` equality, merged into the
+          shared `CBF_tags` OR group with any `category`, `origin`, `source`
+          and `tag` filters. Omitted, blank or `all` means no branding filter.
+          Existing model, date, project, topic, intent and brand filters still
+          apply. KPI main and comparison periods share the same branding filter.
         schema: { type: string }
       - &brandPresenceOriginParameter
         name: origin
@@ -4406,9 +4408,10 @@ v2-serenity-brand-presence-sentiment-overview:
         required: false
         description: |
           Single full authorship tag path, for example `origin__human` or
-          `origin__ai`. Forwarded verbatim as exact `CBF_tags` equality in a
-          one-item OR group. Omitted, blank or `all` means no authorship filter.
-          KPI main and comparison periods share this filter.
+          `origin__ai`. Forwarded verbatim as exact `CBF_tags` equality, merged
+          into the shared `CBF_tags` OR group with any `category`, `type`,
+          `source` and `tag` filters. Omitted, blank or `all` means no
+          authorship filter. KPI main and comparison periods share this filter.
         schema: { type: string }
       - &brandPresenceSourceParameter
         name: source
@@ -4416,10 +4419,11 @@ v2-serenity-brand-presence-sentiment-overview:
         required: false
         description: |
           Single full producing-system tag path, for example `source__semrush`
-          or `source__gsc`. Forwarded verbatim as exact `CBF_tags` equality in a
-          one-item OR group. Omitted, blank or `all` means no source filter.
-          KPI main and comparison periods share this filter; the source-visibility
-          brand-URL lookup remains unfiltered. The UI selects either origin or source.
+          or `source__gsc`. Forwarded verbatim as exact `CBF_tags` equality,
+          merged into the shared `CBF_tags` OR group with any `category`,
+          `type`, `origin` and `tag` filters. Omitted, blank or `all` means no
+          source filter. KPI main and comparison periods share this filter; the
+          source-visibility brand-URL lookup remains unfiltered.
         schema: { type: string }
       - name: metric
         in: query
@@ -7201,9 +7205,9 @@ v2-serenity-market-tracking-trends:
       half-supplied range falls back to the full default as a unit. The resolved
       span is capped at 366 days (400 otherwise).
 
-      Optional facet filters: at most ONE of `category`/`origin`/`source`/`type`/`tag`
-      (full, pre-formatted `CBF_tags` values forwarded verbatim; more than one is
-      a 400 `multipleFacetFilters`), plus independent `intent` (`CBF_intent`)
+      Optional facet filters: any combination of `category`/`origin`/`source`/`type`/`tag`
+      (full, pre-formatted `CBF_tags` values forwarded verbatim and merged into one
+      `CBF_tags` OR block), plus independent `intent` (`CBF_intent`)
       and `topic` (`CBF_topic`) filters. Repeat `topic` to match any selected
       topic (OR semantics). See the parameter descriptions below.
 
@@ -7221,10 +7225,9 @@ v2-serenity-market-tracking-trends:
           Single complete filter-dimensions tag ID such as `tag__parent__child`,
           not a tag UUID. Forwarded verbatim as exact `CBF_tags` equality in
           the shared facet OR group for both mentions and citations, with
-          legacy weekly or explicit day/week/month bucketing. At most one of
-          `tag`, `category`, `origin`, `source` and `type` may be supplied;
-          combining them returns 400 `multipleFacetFilters`. Omitted, blank
-          or `all` adds no tag filter.
+          legacy weekly or explicit day/week/month bucketing. May be combined
+          with `category`, `origin`, `source` and `type` (OR semantics). Omitted,
+          blank or `all` adds no tag filter.
         schema: { type: string }
       - name: granularity
         in: query
@@ -7322,11 +7325,8 @@ v2-serenity-market-tracking-trends:
           selections; commas remain part of the path, not separators. Blank,
           duplicate and `all` values are ignored. Omitted or empty means no
           category filter. No `begins_with` filter is added.
-          At most ONE of `category`/`origin`/
-          `source`/`type` may be supplied — Semrush cannot yet AND these facets
-          independently against this element, so more than one is a 400
-          (`multipleFacetFilters`) naming the params received, rather than
-          silently ORing them together.
+          May be combined with `origin`, `source`, `type` and `tag`; all supplied
+          values are merged into a single `CBF_tags` OR group.
         style: form
         explode: true
         schema:
@@ -7337,24 +7337,24 @@ v2-serenity-market-tracking-trends:
         required: false
         description: |
           Full, pre-formatted `CBF_tags` origin value (e.g. `origin__human`),
-          forwarded verbatim. See `category` for the mutual-exclusion rule shared
-          by `category`/`origin`/`source`/`type`.
+          forwarded verbatim and merged into the shared `CBF_tags` OR group
+          with any `category`, `source`, `type` and `tag` filters.
         schema: { type: string }
       - name: source
         in: query
         required: false
         description: |
           Full, pre-formatted `CBF_tags` source value (e.g. `source__semrush`),
-          forwarded verbatim. See `category` for the mutual-exclusion rule shared
-          by `category`/`origin`/`source`/`type`.
+          forwarded verbatim and merged into the shared `CBF_tags` OR group
+          with any `category`, `origin`, `type` and `tag` filters.
         schema: { type: string }
       - name: type
         in: query
         required: false
         description: |
           Full, pre-formatted `CBF_tags` type value (e.g. `type__branded`),
-          forwarded verbatim. See `category` for the mutual-exclusion rule shared
-          by `category`/`origin`/`source`/`type`.
+          forwarded verbatim and merged into the shared `CBF_tags` OR group
+          with any `category`, `origin`, `source` and `tag` filters.
         schema: { type: string }
       - *brandPresenceIntentParameter
       - name: topic
@@ -9935,9 +9935,10 @@ v2-serenity-competitor-performance-top-brands-by-prompt:
       row can have fewer than five brands.
 
       Supports the dedicated `intent`, repeated `category`, `type`, `origin`,
-      `source`, and `tag` filters used by Brand Presence Topics. Category
-      selections are ORed with exact equality; each dedicated filter group is
-      ANDed with the existing model, project, tagPath/tagPaths, and date filters.
+      `source`, and `tag` filters used by Brand Presence Topics. `category`,
+      `type`, `origin`, `source`, and `tag` are merged into a single `CBF_tags`
+      OR group with exact equality; that merged group and `intent` are ANDed
+      with the existing model, project, tagPath/tagPaths, and date filters.
       A category value of `all` is ignored, including when it is the only value.
       `platform` aliases the existing model selector; `start_date` and
       `end_date` alias the primary date window. Canonical model/models and

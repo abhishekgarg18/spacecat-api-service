@@ -16,7 +16,7 @@ import {
   capTrendPoints, MAX_TREND_POINTS, toAutoBucketing, toPeriod,
 } from '../granularity.js';
 import {
-  buildFacetedTagFilters, buildIntentFilters, buildTopicFilters, buildPromptTagFilters,
+  buildIntentFilters, buildTopicFilters, buildMergedTagOrFilters,
 } from './prompts.js';
 
 /**
@@ -93,10 +93,11 @@ export function buildKpiHeadlinePayload({
   if (Array.isArray(projectIds) && projectIds.length > 0) {
     filters.push(orFilter('CBF_project', projectIds));
   }
-  filters.push(...buildFacetedTagFilters({ tagPaths, category }));
+  filters.push(...buildMergedTagOrFilters({
+    tagPaths, category, promptTags: [type, origin, source, tag],
+  }));
   filters.push(...buildTopicFilters(topic));
   filters.push(...buildIntentFilters(intent));
-  filters.push(...buildPromptTagFilters(type, origin, source, tag));
   return {
     comparison_data_formatting: 'union',
     // `date` (day) by default — the MFE's own value; `granularity` week/month re-bucket
@@ -185,10 +186,11 @@ export function buildSourceVisibilityPayload({
   if (Array.isArray(projectIds) && projectIds.length > 0) {
     filters.push(orFilter('CBF_project', projectIds));
   }
-  filters.push(...buildFacetedTagFilters({ tagPaths, category }));
+  filters.push(...buildMergedTagOrFilters({
+    tagPaths, category, promptTags: [type, origin, source, tag],
+  }));
   filters.push(...buildTopicFilters(topic));
   filters.push(...buildIntentFilters(intent));
-  filters.push(...buildPromptTagFilters(type, origin, source, tag));
   return {
     comparison_data_formatting: 'union',
     // `date` (day) by default — the MFE's own value; `granularity` week/month re-bucket

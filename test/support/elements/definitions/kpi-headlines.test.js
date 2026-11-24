@@ -138,6 +138,28 @@ describe('kpi-headlines definitions', () => {
         });
       });
 
+      it(`${name} merges category and prompt tag facets into a single CBF_tags OR block without tagPaths`, () => {
+        const payload = build({
+          ...params,
+          category: ['category__Furniture'],
+          type: 'type__branded',
+          origin: 'origin__human',
+          tag: 'tag__Campaign',
+        });
+        const tagFilters = payload.filters.advanced.filters.filter(
+          (filter) => filter.filters?.some((f) => f.col === 'CBF_tags'),
+        );
+        expect(tagFilters).to.deep.equal([{
+          op: 'or',
+          filters: [
+            { op: 'eq', val: 'category__Furniture', col: 'CBF_tags' },
+            { op: 'eq', val: 'type__branded', col: 'CBF_tags' },
+            { op: 'eq', val: 'origin__human', col: 'CBF_tags' },
+            { op: 'eq', val: 'tag__Campaign', col: 'CBF_tags' },
+          ],
+        }]);
+      });
+
       it(`${name} keeps legacy tagPath families separate from a multi-category OR group`, () => {
         const category = ['category__Furniture', 'category__Outdoor__Patio'];
         const tagPaths = ['tag__Source__Search', 'tag__Source__Manual', 'category__Legacy__Child'];

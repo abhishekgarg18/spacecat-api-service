@@ -17,18 +17,33 @@ function invalidResponse(reason) {
   return new ElementsTransportError(502, `Invalid prompt citations response: ${reason}`);
 }
 
+function resolveDomain(rawDomain, validUrl) {
+  if (typeof rawDomain === 'string' && hasText(rawDomain.trim())) {
+    return rawDomain;
+  }
+  const missingDomain = rawDomain === null || rawDomain === undefined
+    || (typeof rawDomain === 'string' && !hasText(rawDomain.trim()));
+  if (missingDomain && validUrl) {
+    const host = new URL(validUrl).hostname.replace(/^www\./i, '').toLowerCase();
+    return hasText(host) ? host : null;
+  }
+  return null;
+}
+
 export const PromptCitationsDto = {
   toJSON(raw, { promptText, topic }, citationType) {
     if (!Array.isArray(raw?.blocks?.data)) {
       throw invalidResponse('blocks.data must be an array');
     }
     const citations = raw.blocks.data.map((row, index) => {
+      const urlValid = isValidUrl(row?.url);
+      const domain = resolveDomain(row?.domain, urlValid ? row.url : null);
       const validFields = {
         category: row?.category === null || typeof row?.category === 'string',
-        domain: typeof row?.domain === 'string' && hasText(row.domain.trim()),
+        domain: domain !== null,
         stability: typeof row?.stability === 'string' && hasText(row.stability.trim()),
         times_cited: Number.isSafeInteger(row?.times_cited) && row.times_cited >= 0,
-        url: isValidUrl(row?.url),
+        url: urlValid,
       };
       const invalidFields = Object.keys(validFields).filter((field) => !validFields[field]);
       if (invalidFields.length > 0) {
@@ -36,7 +51,7 @@ export const PromptCitationsDto = {
       }
       return {
         category: row.category,
-        domain: row.domain,
+        domain,
         stability: row.stability,
         times_cited: row.times_cited,
         url: row.url,

@@ -88,6 +88,42 @@ export function buildFacetedTagFilters({
 }
 
 /**
+ * Merges category selections and prompt-level tag facets (branding, origin, source, custom tag)
+ * into a single CBF_tags OR-block, matching Semrush's single-OR tag filter semantics.
+ * Any legacy `tagPaths` families are emitted as their own AND-ed OR-blocks alongside it.
+ */
+export function buildMergedTagOrFilters({
+  tagPaths = [],
+  category,
+  promptTags = [],
+  column = 'CBF_tags',
+  operator = 'eq',
+} = {}) {
+  const cleanPromptTags = promptTags
+    .filter((value) => typeof value === 'string')
+    .map((value) => value.trim())
+    .filter((value) => value && value !== 'all');
+  if (cleanPromptTags.length === 0) {
+    return buildFacetedTagFilters({
+      tagPaths, category, column, operator,
+    });
+  }
+  const categoryValues = (Array.isArray(category) ? category : [category])
+    .filter((value) => typeof value === 'string')
+    .map((value) => value.trim())
+    .filter((value) => value && value !== 'all');
+  const legacyTagFilters = Array.isArray(tagPaths) && tagPaths.length > 0
+    ? buildFacetedTagFilters({ tagPaths, column, operator })
+    : [];
+  const combined = [...new Set([...categoryValues, ...cleanPromptTags])];
+  const mergedFilter = combined.length > 0 ? [{
+    op: 'or',
+    filters: combined.map((val) => ({ op: operator, val, col: column })),
+  }] : [];
+  return [...mergedFilter, ...legacyTagFilters];
+}
+
+/**
  * Builds the payload for the Prompts element ({@link ELEMENT_IDS.PROMPTS}).
  *
  * The element is a `table` — it returns one row per prompt

@@ -2961,6 +2961,24 @@ describe('createElementsService', () => {
       ]);
     });
 
+    it('matches cited source rows using OR semantics across category and prompt tag facets', async () => {
+      transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
+        .resolves(rawSources(
+          { prompt: 'best couch for small apartments', url: 'https://category-only.example/a', tags: 'category__Living' },
+          { prompt: 'best couch for small apartments', url: 'https://type-only.example/b', tags: 'type__branded' },
+          { prompt: 'best couch for small apartments', url: 'https://unrelated.example/c', tags: 'category__Other,type__non-branded' },
+        ));
+      const result = await service.getTopicCitedSources('ws-1', {
+        topic: 'Sofas',
+        category: ['category__Living'],
+        type: 'type__branded',
+      });
+      expect(result.domains).to.deep.equal([
+        { domain: 'category-only.example', citations: 1, promptsCiting: 1 },
+        { domain: 'type-only.example', citations: 1, promptsCiting: 1 },
+      ]);
+    });
+
     it('includes exact parent tags and descendants but excludes lookalike and unrelated paths', async () => {
       transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.SOURCES_DATES, sinon.match.any)
         .resolves(rawSources(

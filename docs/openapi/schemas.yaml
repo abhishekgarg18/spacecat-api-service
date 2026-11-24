@@ -18472,6 +18472,15 @@ SerenityBrandPresenceTopics:
           brandCitations:
             type: integer
             description: Sum of citations across the topic's prompts.
+          previousBrandMentions:
+            type: [integer, 'null']
+            description: Sum of brand mentions in the preceding equal-length period, or `null` when unavailable.
+          previousBrandCitations:
+            type: [integer, 'null']
+            description: Sum of citations in the preceding equal-length period, or `null` when unavailable.
+          previousAverageVisibilityScore:
+            type: [number, 'null']
+            description: Mean visibility (0-100) in the preceding equal-length period over prompts with comparison data, or `null` when unavailable.
           volume:
             type: integer
             description: Sum of search volume across all prompt/model/market rows (feeds UI popularity bucketing).
@@ -18587,6 +18596,15 @@ SerenityBrandPresenceTopicPromptRow:
     visibility:
       type: number
       description: Visibility score (0-100).
+    mentionsComparison:
+      type: [number, 'null']
+      description: Mentions in the preceding equal-length period, or `null` when unavailable.
+    citationsComparison:
+      type: [number, 'null']
+      description: Citations in the preceding equal-length period, or `null` when unavailable.
+    visibilityComparison:
+      type: [number, 'null']
+      description: Visibility score (0-100) in the preceding equal-length period, or `null` when unavailable.
     position:
       type: [number, 'null']
       description: |

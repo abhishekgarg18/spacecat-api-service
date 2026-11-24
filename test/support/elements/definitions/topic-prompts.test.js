@@ -154,11 +154,59 @@ describe('topic-prompts definitions', () => {
       expect(findFilterVal(payload, 'CBF_project')).to.equal('proj-a');
     });
 
-    it('sends filters.simple date window only when both dates are present', () => {
+    it('sends filters.simple date window with preceding comparison window when both dates are present', () => {
       const payload = buildTopicPromptsPayload({ startDate: '2026-06-01', endDate: '2026-06-30' });
       expect(payload.filters.simple).to.deep.equal({
-        start_date: '2026-06-01', end_date: '2026-06-30',
+        start_date: '2026-06-01',
+        end_date: '2026-06-30',
+        comparison_start_date: '2026-05-02',
+        comparison_end_date: '2026-05-31',
       });
+    });
+
+    it('merges category and prompt tag facets into a single CBF_tags OR block', () => {
+      const payload = buildTopicPromptsPayload({
+        category: ['category__Brand'],
+        type: 'type__branded',
+        tag: 'tag__product__ev',
+      });
+      const tagFilters = payload.filters.advanced.filters.filter(
+        (node) => node.op === 'or' && node.filters.every((child) => child.col === 'CBF_tags'),
+      );
+      expect(tagFilters).to.deep.equal([{
+        op: 'or',
+        filters: [
+          { op: 'eq', val: 'category__Brand', col: 'CBF_tags' },
+          { op: 'eq', val: 'type__branded', col: 'CBF_tags' },
+          { op: 'eq', val: 'tag__product__ev', col: 'CBF_tags' },
+        ],
+      }]);
+    });
+
+    it('keeps category and prompt tags merged in one OR block alongside legacy tagPaths', () => {
+      const payload = buildTopicPromptsPayload({
+        tagPaths: ['tag__region__us'],
+        category: ['category__Brand'],
+        type: 'type__branded',
+      });
+      const tagFilters = payload.filters.advanced.filters.filter(
+        (node) => node.op === 'or' && node.filters.every((child) => child.col === 'CBF_tags'),
+      );
+      expect(tagFilters).to.deep.equal([
+        {
+          op: 'or',
+          filters: [
+            { op: 'eq', val: 'category__Brand', col: 'CBF_tags' },
+            { op: 'eq', val: 'type__branded', col: 'CBF_tags' },
+          ],
+        },
+        {
+          op: 'or',
+          filters: [
+            { op: 'eq', val: 'tag__region__us', col: 'CBF_tags' },
+          ],
+        },
+      ]);
     });
 
     it('omits filters.simple when a date is missing', () => {
@@ -186,6 +234,9 @@ describe('topic-prompts definitions', () => {
             mentions: 30,
             citations: 27,
             visibility: 100,
+            mentions_comparison: 20,
+            citations_comparison: 18,
+            visibility_comparison: 75,
             position: 1,
             sentiment: 0.72,
             volume: 5658,
@@ -204,6 +255,9 @@ describe('topic-prompts definitions', () => {
         mentions: 30,
         citations: 27,
         visibility: 100,
+        mentionsComparison: 20,
+        citationsComparison: 18,
+        visibilityComparison: 75,
         position: 1,
         sentiment: 0.72,
         volume: 5658,

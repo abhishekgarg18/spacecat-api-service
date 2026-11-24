@@ -15,7 +15,7 @@ import { dateToIsoWeek } from '../week-utils.js';
 import { capTrendPoints, toAutoBucketing } from '../granularity.js';
 import { ElementsTransportError } from '../errors.js';
 import {
-  buildFacetedTagFilters, buildIntentFilters, buildTopicFilters, buildPromptTagFilters,
+  buildIntentFilters, buildTopicFilters, buildMergedTagOrFilters,
 } from './prompts.js';
 
 // Legacy default window is a rolling 28 days (see defaultDateRange in
@@ -149,10 +149,11 @@ export function buildSentimentOverviewPayload({
       filters: ids.map((id) => ({ op: 'eq', val: id, col: 'CBF_project' })),
     });
   }
-  advancedFilters.push(...buildFacetedTagFilters({ tagPaths, category }));
+  advancedFilters.push(...buildMergedTagOrFilters({
+    tagPaths, category, promptTags: [type, origin, source, tag],
+  }));
   advancedFilters.push(...buildTopicFilters(topic));
   advancedFilters.push(...buildIntentFilters(intent));
-  advancedFilters.push(...buildPromptTagFilters(type, origin, source, tag));
 
   return {
     // `week` by default (the original contract); `granularity` day/month → `date`/`month`.

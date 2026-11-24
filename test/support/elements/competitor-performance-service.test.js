@@ -434,20 +434,23 @@ describe('createElementsService — Competitor Performance (LLMO-9023)', () => {
           PAGE,
         );
         expect(transport.fetchElement).to.have.been.calledTwice;
-        const eq = (val, col = 'CBF_tags') => ({
-          op: 'or', filters: [{ op: 'eq', val, col }],
-        });
+        const eq = (val, col = 'CBF_tags') => ({ op: 'eq', val, col });
         for (const call of transport.fetchElement.getCalls()) {
           const [workspaceId, elementId, payload] = call.args;
           expect(workspaceId).to.equal(WORKSPACE_ID);
           expect(elementId).to.equal(ELEMENT_IDS.COMPETITOR_PERFORMANCE_TOP_BY_PROMPT_SOV);
           expect(payload.filters.advanced.filters).to.deep.include.members([
-            eq('informational', 'CBF_intent'),
-            eq('category__Furniture'),
-            eq('type__branded'),
-            eq('origin__human'),
-            eq('source__semrush'),
-            eq('tag__Furniture'),
+            { op: 'or', filters: [eq('informational', 'CBF_intent')] },
+            {
+              op: 'or',
+              filters: [
+                eq('category__Furniture'),
+                eq('type__branded'),
+                eq('origin__human'),
+                eq('source__semrush'),
+                eq('tag__Furniture'),
+              ],
+            },
           ]);
         }
       });
