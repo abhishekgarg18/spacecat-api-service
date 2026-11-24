@@ -1099,6 +1099,33 @@ export async function handleCreateMarketSubworkspace(
     await onMappingWritten();
   }
 
+  // Best-effort row, saved before the long chain so a later failure cannot leave a project
+  // without its row, and written again at the end.
+  async function writeLenientRow() {
+    let projectSiteId = typeof siteId === 'string' && isValidUUID(siteId) ? siteId : null;
+    if (!projectSiteId && typeof resolveSiteId === 'function') {
+      try {
+        projectSiteId = await resolveSiteId();
+      } catch (siteError) {
+        log?.warn?.('handleCreateMarketSubworkspace: project Site resolution failed', {
+          brandId: brand.getId(), projectId, error: siteError?.message,
+        });
+      }
+    }
+    await upsertMappingRow(dataAccess, {
+      brandId: brand.getId(),
+      semrushProjectId: projectId,
+      geoTargetId: location.geoTargetId,
+      languageCode,
+      workspaceId,
+      siteId: projectSiteId,
+      organizationId: organizationId ?? orgId,
+    }, log, { requireComplete: false, caller: 'handleCreateMarketSubworkspace' });
+  }
+  if (writesMapping && !requiresCompleteRow) {
+    await writeLenientRow();
+  }
+
   if (requiresCompleteRow) {
     await stepObserver?.start('mappingRow');
     try {
@@ -1472,26 +1499,9 @@ export async function handleCreateMarketSubworkspace(
     stepObserver?.done('publish', { published, publishPending, publishStatus });
   }
 
+  // Idempotent upsert: fills a Site that resolved late and recovers a failed early write.
   if (writesMapping && !requiresCompleteRow) {
-    let projectSiteId = typeof siteId === 'string' && isValidUUID(siteId) ? siteId : null;
-    if (!projectSiteId && typeof resolveSiteId === 'function') {
-      try {
-        projectSiteId = await resolveSiteId();
-      } catch (siteError) {
-        log?.warn?.('handleCreateMarketSubworkspace: project Site resolution failed', {
-          brandId: brand.getId(), projectId, error: siteError?.message,
-        });
-      }
-    }
-    await upsertMappingRow(dataAccess, {
-      brandId: brand.getId(),
-      semrushProjectId: projectId,
-      geoTargetId: location.geoTargetId,
-      languageCode,
-      workspaceId,
-      siteId: projectSiteId,
-      organizationId: organizationId ?? orgId,
-    }, log, { requireComplete: false, caller: 'handleCreateMarketSubworkspace' });
+    await writeLenientRow();
   }
 
   return {

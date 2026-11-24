@@ -1626,7 +1626,7 @@ describe('markets-subworkspace handlers', () => {
         };
       }
 
-      it('writes the row after publish with workspace and Site, as before P1b', async () => {
+      it('writes the row right after the project is created, with workspace and Site', async () => {
         const query = lenientQuery();
         const transport = makeTransport();
         const resolveSiteId = sinon.stub().resolves(SITE_ID);
@@ -1641,8 +1641,16 @@ describe('markets-subworkspace handlers', () => {
           { dataAccess: mappingDataAccess(query), resolveSiteId },
         );
         expect(res.status).to.equal(201);
-        sinon.assert.callOrder(transport.publishProject, resolveSiteId, query.upsert);
-        expect(query.upsert).to.have.been.calledOnceWithExactly({
+        sinon.assert.callOrder(
+          transport.createProject,
+          resolveSiteId,
+          query.upsert,
+          transport.updateProject,
+          transport.publishProject,
+        );
+        // The same row is written again at the end of the chain.
+        expect(query.upsert).to.have.been.calledTwice;
+        const written = {
           brand_id: BRAND,
           semrush_project_id: 'new-proj',
           semrush_location_id: 2840,
@@ -1650,7 +1658,10 @@ describe('markets-subworkspace handlers', () => {
           semrush_workspace_id: UUID_WS,
           site_id: SITE_ID,
           deleted_at: null,
-        }, { onConflict: 'semrush_project_id', ignoreDuplicates: false });
+        };
+        const upsertOptions = { onConflict: 'semrush_project_id', ignoreDuplicates: false };
+        expect(query.upsert.firstCall).to.have.been.calledWithExactly(written, upsertOptions);
+        expect(query.upsert.secondCall).to.have.been.calledWithExactly(written, upsertOptions);
       });
 
       it('creates the market without a Site or valid workspace and warns instead of refusing', async () => {
@@ -1726,7 +1737,7 @@ describe('markets-subworkspace handlers', () => {
         }
       });
 
-      it('writes no row when the publish fails, as before P1b', async () => {
+      it('keeps the row written earlier when a later step (publish) fails', async () => {
         const query = lenientQuery();
         const transport = makeTransport({ publishProject: sinon.stub().rejects(new Error('boom')) });
         await expect(handleCreateMarketSubworkspace(
@@ -1740,7 +1751,69 @@ describe('markets-subworkspace handlers', () => {
           { dataAccess: mappingDataAccess(query), siteId: SITE_ID, publishMode: 'require' },
         )).to.be.rejectedWith('boom');
         expect(transport.publishProject).to.have.been.calledOnce;
-        expect(query.upsert).not.to.have.been.called;
+        sinon.assert.callOrder(query.upsert, transport.publishProject);
+        expect(query.upsert).to.have.been.calledOnce;
+      });
+
+      it('keeps the row written earlier when the taxonomy step fails', async () => {
+        const query = lenientQuery();
+        const transport = makeTransport({
+          listProjectTags: makeListProjectTagsStub({ '': dimensionTreeLevels()[''] }),
+          createProjectTags: sinon.stub().resolves([]),
+        });
+        await expect(handleCreateMarketSubworkspace(
+          transport,
+          makeBrand(),
+          PARENT,
+          createBody,
+          log,
+          UUID_WS,
+          null,
+          { dataAccess: mappingDataAccess(query), siteId: SITE_ID, generateTopics: true },
+        )).to.be.rejectedWith(/echoed no id/);
+        expect(query.upsert).to.have.been.calledOnce;
+        expect(transport.publishProject).not.to.have.been.called;
+      });
+
+      it('persists the row at the end when the early write failed twice', async () => {
+        const query = lenientQuery();
+        query.upsert.onCall(0).resolves({ error: { code: '08006', message: 'down' } });
+        query.upsert.onCall(1).resolves({ error: { code: '08006', message: 'down' } });
+        const res = await handleCreateMarketSubworkspace(
+          makeTransport(),
+          makeBrand(),
+          PARENT,
+          createBody,
+          log,
+          UUID_WS,
+          null,
+          { dataAccess: mappingDataAccess(query), siteId: SITE_ID },
+        );
+        expect(res.status).to.equal(201);
+        // Two early attempts (write and its retry), then the end-of-chain write.
+        expect(query.upsert).to.have.been.calledThrice;
+        expect(query.upsert.thirdCall.args[0]).to.include({ semrush_project_id: 'new-proj' });
+      });
+
+      it('writes the row again at the end and fills a Site that resolved late', async () => {
+        const query = lenientQuery();
+        const resolveSiteId = sinon.stub();
+        resolveSiteId.onFirstCall().rejects(new Error('db down'));
+        resolveSiteId.onSecondCall().resolves(SITE_ID);
+        const res = await handleCreateMarketSubworkspace(
+          makeTransport(),
+          makeBrand(),
+          PARENT,
+          createBody,
+          log,
+          UUID_WS,
+          null,
+          { dataAccess: mappingDataAccess(query), resolveSiteId },
+        );
+        expect(res.status).to.equal(201);
+        expect(query.upsert).to.have.been.calledTwice;
+        expect(query.upsert.firstCall.args[0]).not.to.have.property('site_id');
+        expect(query.upsert.secondCall.args[0]).to.include({ site_id: SITE_ID });
       });
     });
 

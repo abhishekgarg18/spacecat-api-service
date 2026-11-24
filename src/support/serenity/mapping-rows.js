@@ -139,15 +139,15 @@ async function upsertMappingRowLenient(dataAccess, {
   }
   if (!brandId || !hasText(brandId) || !semrushProjectId || !hasText(semrushProjectId)
       || !languageCode || !hasText(languageCode) || !geoTargetId || geoTargetId <= 0) {
-    log?.warn?.('serenity mapping row: upsert skipped — incomplete slice', {
-      brandId, semrushProjectId, geoTargetId, languageCode,
+    log?.error?.(`serenity mapping row: ${WRITE_FAILED_TOKEN} — incomplete slice, row not written`, {
+      brandId, semrushProjectId, geoTargetId, languageCode, op: 'upsert',
     });
     return;
   }
   const validWorkspace = typeof workspaceId === 'string' && isValidUUID(workspaceId)
     ? workspaceId.toLowerCase() : null;
   const validSite = typeof siteId === 'string' && isValidUUID(siteId) ? siteId : null;
-  try {
+  const attempt = async () => {
     if (!client?.from) {
       // Ownership cannot be read without PostgREST, and a blind upsert could move the project
       // to another brand, so nothing is written.
@@ -223,6 +223,17 @@ async function upsertMappingRowLenient(dataAccess, {
         caller: caller ?? 'unspecified',
       });
       recordMappingRowSiteless(missing, caller);
+    }
+  };
+  try {
+    try {
+      await attempt();
+    } catch (e) {
+      if (classifyUpsertError(e) === 'duplicate-slice') {
+        throw e;
+      }
+      // One retry for a transient failure.
+      await attempt();
     }
   } catch (e) {
     if (classifyUpsertError(e) === 'duplicate-slice') {

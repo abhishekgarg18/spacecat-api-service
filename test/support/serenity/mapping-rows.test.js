@@ -369,7 +369,7 @@ describe('serenity mapping-rows', () => {
       await upsertMappingRow(null, { ...SLICE }, log, LENIENT);
       await upsertMappingRow(dataAccess, { ...SLICE, geoTargetId: 0 }, undefined, LENIENT);
       expect(query.upsert).not.to.have.been.called;
-      expect(log.warn).to.have.been.calledWith('serenity mapping row: upsert skipped — incomplete slice');
+      expect(log.error).to.have.been.calledWithMatch(/SERENITY_MAPPING_ROW_WRITE_FAILED.*incomplete slice/);
     });
 
     it('writes through PostgREST without the model', async () => {
@@ -385,6 +385,27 @@ describe('serenity mapping-rows', () => {
       expect(log.warn).to.have.been.calledWith('serenity.mappingRow.missingColumns', sinon.match({
         missing: ['semrush_workspace_id', 'site_id'], written: false,
       }));
+    });
+
+    it('retries a failed write once and recovers when the retry succeeds', async () => {
+      query.upsert.onFirstCall().resolves({ error: { code: '08006', message: 'down' } });
+      await upsertMappingRow(dataAccess, { ...SLICE, workspaceId, siteId }, log, LENIENT);
+      expect(query.upsert).to.have.been.calledTwice;
+      expect(log.error).not.to.have.been.calledWithMatch(/SERENITY_MAPPING_ROW_WRITE_FAILED/);
+    });
+
+    it('alarms after the single retry also fails', async () => {
+      query.upsert.resolves({ error: { code: '08006', message: 'down' } });
+      await upsertMappingRow(dataAccess, { ...SLICE, workspaceId, siteId }, log, LENIENT);
+      expect(query.upsert).to.have.been.calledTwice;
+      expect(log.error).to.have.been.calledOnce;
+      expect(log.error).to.have.been.calledWithMatch(/SERENITY_MAPPING_ROW_WRITE_FAILED/);
+    });
+
+    it('does not retry a duplicate-slice conflict', async () => {
+      query.upsert.resolves({ error: slicePartialUniqueError().cause });
+      await upsertMappingRow(dataAccess, { ...SLICE, workspaceId, siteId }, log, LENIENT);
+      expect(query.upsert).to.have.been.calledOnce;
     });
 
     it('swallows a duplicate-slice race and a write failure', async () => {
