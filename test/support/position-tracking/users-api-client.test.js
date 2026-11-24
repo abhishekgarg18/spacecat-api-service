@@ -239,6 +239,15 @@ describe('position-tracking users-api-client', () => {
       expect(result).to.deep.include({ total: 1, truncated: false });
     });
 
+    it('does not call a list that ends exactly on the last scanned page cut short', async () => {
+      // Semrush counts as many keywords as the scan reads: the whole list was seen.
+      const fetch = sinon.stub().callsFake(async () => page(['loan'], KEYWORD_SCAN_MAX_PAGES));
+      globalThis.fetch = fetch;
+      const result = await client().listKeywords(PROJECT, 't', { page: 1, limit: 5, search: 'loan' });
+      expect(fetch.callCount).to.equal(KEYWORD_SCAN_MAX_PAGES);
+      expect(result).to.deep.include({ total: KEYWORD_SCAN_MAX_PAGES, truncated: false });
+    });
+
     it('stops at the scan limit and says the answer is cut short', async () => {
       const fetch = sinon.stub().callsFake(async () => page(['loan']));
       globalThis.fetch = fetch;
