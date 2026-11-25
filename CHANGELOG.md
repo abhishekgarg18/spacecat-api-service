@@ -1,3 +1,11 @@
+# [1.1000.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.999.2...v1.1000.0) (2026-11-25)
+
+
+### Features
+
+* **position-tracking:** limit workspaces to the organization's Semrush family (LLMO-10158) ([#627](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/627)) ([49d0506](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/49d0506c53e407b5fa817e0a7e395eedc14b9fa9))
+* **task-management:** choose the Jira custom field by issue type (SITES-53237) ([#642](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/642)) ([d72c0bf](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d72c0bfeec127e6c9aa4aa633dbc16bbcb1bfa16)), closes [../CLAUDE.md#aso-api-parity](https://github.com/../CLAUDE.md/issues/aso-api-parity)
+
 ## [1.999.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.999.1...v1.999.2) (2026-11-24)
 
 
