@@ -113,13 +113,16 @@ examples in [the API specification](docs/openapi/serenity-api.yaml).
 ### Position Tracking
 
 `/v2/orgs/:spaceCatId/serenity/position-tracking/...` serves the Semrush SEO suite app.
-These routes are not tied to a brand. Two are at organization level: `GET .../workspaces`
-lists the Semrush workspaces the caller's own identity can reach that have the SEO product,
-and `GET .../locations` searches the locations a target can track. Every other route names a
-workspace in its path (`.../workspaces/:workspaceId/...`): the SEO operations
-(`seo/:operation`) and campaign setup (projects, targets, keywords, competitors, publish). SpaceCat checks access
-to the organization and `llmo/can_configure` on it for writes; which workspaces and projects
-the caller may use is decided by Semrush per user, from the caller's own IMS token. See
+These routes are not tied to a brand, but they are tied to the organization's Semrush
+workspace: only the workspace linked to the organization and its direct sub-workspaces can be
+used. Two routes are at organization level: `GET .../workspaces` lists those workspaces, as
+far as the caller has a role in them and they have the SEO product, and `GET .../locations`
+searches the locations a target can track. Every other route names a workspace in its path
+(`.../workspaces/:workspaceId/...`): the SEO operations (`seo/:operation`) and campaign setup
+(projects, targets, keywords, competitors, publish). A workspace outside the organization's
+family is answered `404`. SpaceCat checks access to the organization and `llmo/can_configure`
+on it for writes; within the family, which workspaces and projects the caller may use is
+decided by Semrush per user, from the caller's own IMS token. See
 [the API specification](docs/openapi/position-tracking-api.yaml).
 
 ### Prompt Citations

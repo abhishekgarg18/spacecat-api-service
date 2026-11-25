@@ -34,6 +34,8 @@ import {
   parseReportWorkspaceId, ReportScopeError, reportWorkspaceModelError, resolveBrandReportScope,
 } from '../support/serenity/project-workspace.js';
 import { SEO_OPERATIONS } from '../support/seo/operations/index.js';
+import { createPositionTrackingUsersClient } from '../support/position-tracking/users-api-client.js';
+import { requireOrgWorkspace } from '../support/position-tracking/org-workspaces.js';
 import {
   MAX_ENVELOPE_BYTES, PROJECTS_MAX_PAGES, TRUNCATION_WARNED_MAX_WORKSPACES,
 } from '../support/seo/constants.js';
@@ -216,8 +218,9 @@ export default function SeoController(context, log, env) {
       let imsToken;
       let authorizedProjectIds;
       if (workspaceScoped) {
-        // No brand and no stored mapping: the caller names a workspace, and Semrush decides
-        // per user (the calls carry the caller's own token) whether they may read it.
+        // No brand: the caller names a workspace of the organization's Semrush family, and
+        // Semrush decides per user (the calls carry the caller's own token) whether they may
+        // read it.
         if (!isValidUUID(ctx.params.workspaceId)) {
           throw invalidRequest('workspaceId', 'workspaceId must be a UUID');
         }
@@ -228,6 +231,15 @@ export default function SeoController(context, log, env) {
           'promise-token exchange',
           () => resolveSemrushImsToken(ctx, log, 'seo'),
         );
+        // The workspace has to be the organization's linked workspace or one of its children.
+        const token = imsToken;
+        await requireOrgWorkspace({
+          organization: access.organization,
+          workspaceId: ctx.params.workspaceId,
+          listWorkspaces: () => createPositionTrackingUsersClient({
+            env, imsToken: token, timeoutMs: () => budget.callBudgetMs(),
+          }).listWorkspaces(),
+        });
       } else {
         ({
           workspace, hosts, query, imsToken, authorizedProjectIds,

@@ -31355,7 +31355,9 @@ PositionTrackingProject:
 
 PositionTrackingWorkspace:
   type: object
-  description: A Semrush workspace of the caller's that has the SEO product.
+  description: |
+    A Semrush workspace of the organization's family (the linked workspace or one of its
+    sub-workspaces) that the caller has a role in and that has the SEO product.
   required: [id, title, parentId, parentTitle, role]
   properties:
     id: { type: string, format: uuid }

@@ -75,6 +75,13 @@ pt-error-responses: &pt-errors
   '404':
     description: |
       `organizationNotFound`, `seoNotAvailable`, `seoProductNotEnabled` or `projectNotAllowed`.
+      On a workspace route also `workspaceNotLinked` (the organization has no linked Semrush
+      workspace) and `workspaceNotInOrganization` (the workspace of the path is not the linked
+      workspace and is not confirmed as one of its sub-workspaces). This check is about the
+      organization's family only. A caller without a role in a workspace of the family is
+      refused by Semrush with `403 seoAccessDenied`; for a sub-workspace that no caller has
+      confirmed in the last minutes the answer is this 404, because the membership is read
+      from the caller's own workspace list.
     content:
       application/json:
         schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
@@ -182,11 +189,13 @@ v2-pt-workspaces:
   parameters: *pt-org-params
   get:
     tags: [position-tracking]
-    summary: List the caller's Semrush workspaces that have SEO
+    summary: List the organization's Semrush workspaces the caller can use
     description: |
-      The Semrush workspaces the caller has a role in that have the SEO product, by title.
-      The list is Semrush's answer for the caller's own identity; it does not depend on the
-      organization's brands or stored workspace mappings. Empty when the caller has none.
+      The Semrush workspace linked to the organization and that workspace's direct
+      sub-workspaces, reduced to the ones the caller has a role in and that have the SEO
+      product. The linked workspace comes first, then the sub-workspaces by title. These are
+      the only workspaces the other routes accept. Empty when the organization has no linked
+      workspace (`linkedWorkspaceId` is then null) or the caller has a role in none of them.
     operationId: listPositionTrackingWorkspaces
     security:
       - session_token: []
@@ -197,11 +206,15 @@ v2-pt-workspaces:
           application/json:
             schema:
               type: object
-              required: [workspaces]
+              required: [workspaces, linkedWorkspaceId]
               properties:
                 workspaces:
                   type: array
                   items: { $ref: './schemas.yaml#/PositionTrackingWorkspace' }
+                linkedWorkspaceId:
+                  type: [string, 'null']
+                  description: |
+                    The Semrush workspace linked to the organization; null when there is none.
       <<: *pt-errors
 
 v2-pt-locations:

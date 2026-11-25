@@ -23,6 +23,7 @@ import { ReportScopeError } from '../../src/support/serenity/project-workspace.j
 import { SEO_ELEMENT_IDS as IDS } from '../../src/support/seo/element-ids.js';
 import { PROMISE_TOKEN_REQUIRED_ERROR_CODE } from '../../src/utils/constants.js';
 import { TRUNCATION_WARNED_MAX_WORKSPACES } from '../../src/support/seo/constants.js';
+import { clearOrgWorkspaceCache } from '../../src/support/position-tracking/org-workspaces.js';
 import {
   BRAND_ID, ENV, IMS_TOKEN, ORG_ID, PROJECT_BRAND, PROJECT_FAVOURITE, PROJECT_EMPTY, PROJECT_UPDATES, TARGET_DESKTOP, WORKSPACE_ID,
   createFakeUpstream, dashboardTableRow, fakeResponse, keywordRow, makeBrand, makeProjectItems, table,
@@ -127,6 +128,58 @@ describe('SeoController', () => {
     const callWorkspace = ({ params = {}, ...options } = {}) => controller.getWorkspaceSeoOperation(
       fakeContext({ params: { brandId: undefined, workspaceId: WORKSPACE_ID, ...params }, ...options }),
     );
+
+    // The workspace of the path is the one linked to the organization.
+    beforeEach(() => {
+      clearOrgWorkspaceCache();
+      authorizeOrgAccess.resolves({ organization: organization(WORKSPACE_ID) });
+    });
+
+    it('reads a sub-workspace of the linked workspace, confirmed from the caller\'s workspace list', async () => {
+      authorizeOrgAccess.resolves({ organization: organization(ORG_WORKSPACE) });
+      const light = [];
+      globalThis.fetch = (url, init) => {
+        if (String(url).endsWith('/v1/workspaces/light')) {
+          light.push(init?.headers?.Authorization);
+          return Promise.resolve(fakeResponse(200, [{
+            id: WORKSPACE_ID, title: 'Child', parent_id: ORG_WORKSPACE, products: ['seo'],
+          }]));
+        }
+        return upstream.fetch(url, init);
+      };
+      const response = await callWorkspace();
+      expect(response.status).to.equal(200);
+      // Asked once, with the caller's own token, and every report is read from the child.
+      expect(light).to.deep.equal([`Bearer ${IMS_TOKEN}`]);
+      expect(upstream.fetch.args.length).to.be.greaterThan(0);
+      for (const [url] of upstream.fetch.args) {
+        expect(url).to.include(`/workspaces/${WORKSPACE_ID}/`);
+      }
+    });
+
+    it('refuses a workspace outside the organization\'s family, reading nothing of it', async () => {
+      authorizeOrgAccess.resolves({ organization: organization(ORG_WORKSPACE) });
+      // The caller's workspaces: none is the linked workspace or one of its children.
+      const fetch = sandbox.stub().resolves(fakeResponse(200, [
+        {
+          id: WORKSPACE_ID, title: 'Elsewhere', parent_id: '', products: ['seo'],
+        },
+      ]));
+      globalThis.fetch = fetch;
+      const response = await callWorkspace();
+      expect(response.status).to.equal(404);
+      expect((await body(response)).code).to.equal('workspaceNotInOrganization');
+      expect(fetch).to.have.been.calledOnce;
+      expect(fetch.firstCall.args[0]).to.match(/\/v1\/workspaces\/light$/);
+    });
+
+    it('refuses every workspace for an organization without a linked workspace', async () => {
+      authorizeOrgAccess.resolves({ organization: organization(null) });
+      const response = await callWorkspace();
+      expect(response.status).to.equal(404);
+      expect((await body(response)).code).to.equal('workspaceNotLinked');
+      expect(upstream.fetch).not.to.have.been.called;
+    });
 
     it('reads the workspace of the path with no brand, mapping or stored workspace involved', async () => {
       // Every brand-side lookup would fail: none may run.

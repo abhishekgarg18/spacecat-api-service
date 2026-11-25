@@ -13,16 +13,13 @@
 /* eslint-disable max-len -- fixtures and assertions are clearer on one line */
 
 import { expect } from 'chai';
-import {
-  ORG_1_ID, ORG_2_ID, SERENITY_MOCK_WORKSPACE_ID, SERENITY_ORG_PARENT_WS_ID,
-} from '../seed-ids.js';
+import { ORG_1_ID, ORG_2_ID, SERENITY_ORG_PARENT_WS_ID } from '../seed-ids.js';
 
-// Workspaces of the caller's own Semrush identity. Neither is stored anywhere in SpaceCat:
-// ORG_1's stored workspaces (SERENITY_ORG_PARENT_WS_ID, SERENITY_MOCK_WORKSPACE_ID) must
-// never be used by these routes.
-const WORKSPACE_A = 'a1000000-0000-4000-8000-000000000001';
+// The organization's family in Semrush: the workspace ORG_1 is linked to and a sub-workspace
+// of it. The caller has a role in both.
+const WORKSPACE_A = SERENITY_ORG_PARENT_WS_ID;
 const WORKSPACE_B = 'a2000000-0000-4000-8000-000000000002';
-// The caller has no role here: Semrush refuses it.
+// Not in the organization's family (and the caller has no role in it).
 const WORKSPACE_FORBIDDEN = 'a3000000-0000-4000-8000-000000000003';
 
 const SITE_PROJECT_ID = '10000000-0000-4000-8000-0000000000a1';
@@ -216,16 +213,20 @@ export default function positionTrackingIntegrationTests(getHttpClient, resetDat
         expect(calls).to.deep.equal([]);
       });
 
-      it('answers 403 seoAccessDenied for a workspace Semrush refuses the caller, without echoing upstream text', async () => {
+      it('answers 404 workspaceNotInOrganization for a workspace outside the organization\'s family, reading nothing of it', async () => {
         const http = getHttpClient();
         const read = await http.user.get(inWorkspace(WORKSPACE_FORBIDDEN, '/projects'));
-        expect(read.status).to.equal(403);
-        expect(read.body.code).to.equal('seoAccessDenied');
-        expect(JSON.stringify(read.body)).not.to.include('workspace internals');
+        expect(read.status).to.equal(404);
+        expect(read.body.code).to.equal('workspaceNotInOrganization');
+        const seo = await http.user.get(inWorkspace(WORKSPACE_FORBIDDEN, '/seo/filters'));
+        expect(seo.status).to.equal(404);
+        expect(seo.body.code).to.equal('workspaceNotInOrganization');
         const write = await http.llmoAdmin.post(inWorkspace(WORKSPACE_FORBIDDEN, '/projects'), { title: 'Not mine', domain: 'site1.example.com' });
-        expect(write.status).to.equal(403);
-        expect(write.body.code).to.equal('seoAccessDenied');
+        expect(write.status).to.equal(404);
+        expect(write.body.code).to.equal('workspaceNotInOrganization');
         expect(projects.has(WORKSPACE_FORBIDDEN)).to.equal(false);
+        // Only the caller's workspace list was read, never the workspace itself.
+        expect(calls.every((call) => call.path === 'v1/workspaces/light')).to.equal(true);
       });
 
       it('rejects a workspaceId that is not a UUID before any Semrush call', async () => {
@@ -237,7 +238,7 @@ export default function positionTrackingIntegrationTests(getHttpClient, resetDat
     });
 
     describe('workspaces', () => {
-      it('lists the caller\'s own SEO workspaces, whatever the organization has stored', async () => {
+      it('lists the organization\'s linked workspace and its sub-workspaces the caller has', async () => {
         const res = await getHttpClient().user.get(pt(ORG_1_ID, '/workspaces'));
         expect(res.status).to.equal(200);
         expect(res.body).to.deep.equal({
@@ -249,6 +250,7 @@ export default function positionTrackingIntegrationTests(getHttpClient, resetDat
               id: WORKSPACE_B, title: 'Workspace B', parentId: WORKSPACE_A, parentTitle: 'Workspace A', role: 'role/workspace/editor',
             },
           ],
+          linkedWorkspaceId: WORKSPACE_A,
         });
         expect(calls.map((call) => `${call.method} ${call.path}`)).to.deep.equal(['GET v1/workspaces/light']);
       });
@@ -386,9 +388,10 @@ export default function positionTrackingIntegrationTests(getHttpClient, resetDat
         expect(a.body.projects.map((p) => p.id)).to.deep.equal([OTHER_PROJECT_ID, SITE_PROJECT_ID]);
         const b = await http.user.get(inWorkspace(WORKSPACE_B, '/projects'));
         expect(b.body.projects.map((p) => p.title)).to.deep.equal(['Site One B']);
-        expect(calls.map((call) => call.workspaceId)).to.deep.equal([WORKSPACE_A, WORKSPACE_B]);
-        // The organization's stored workspaces play no part.
-        expect(calls.some((call) => [SERENITY_MOCK_WORKSPACE_ID, SERENITY_ORG_PARENT_WS_ID].includes(call.workspaceId))).to.equal(false);
+        // The linked workspace needs no lookup; a sub-workspace is confirmed against the
+        // caller's workspace list once per container, so that lookup may or may not appear.
+        expect(calls.filter((call) => call.path !== 'v1/workspaces/light').map((call) => call.workspaceId))
+          .to.deep.equal([WORKSPACE_A, WORKSPACE_B]);
       });
 
       it('serves and changes a project on any domain, and creates one on any domain', async () => {

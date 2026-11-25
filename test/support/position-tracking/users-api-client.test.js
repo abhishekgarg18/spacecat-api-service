@@ -69,6 +69,22 @@ describe('position-tracking users-api-client', () => {
     expect(truncated).to.equal(false);
   });
 
+  it('lists a project once when Semrush repeats it across pages', async () => {
+    const pages = [
+      [{ id: 'p1' }, { id: 'p2' }],
+      [{ id: 'p2' }, { id: 'p3' }],
+    ];
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls += 1;
+      return fakeResponse(200, { total: 4, items: pages[calls - 1] ?? [] });
+    };
+    const { projects, truncated } = await client().listProjects();
+    expect(calls).to.equal(2);
+    expect(projects.map((p) => p.id)).to.deep.equal(['p1', 'p2', 'p3']);
+    expect(truncated).to.equal(false);
+  });
+
   it('aborts a stalled request when its time budget expires', async () => {
     const clock = sinon.useFakeTimers();
     try {

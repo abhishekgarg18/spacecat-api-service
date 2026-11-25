@@ -21,6 +21,8 @@ import {
   ENV, IMS_TOKEN, ORG_ID, WORKSPACE_ID, fakeResponse,
 } from '../support/seo/seo-fixtures.js';
 
+import { clearOrgWorkspaceCache, FAMILY_CACHE_TTL_MS } from '../../src/support/position-tracking/org-workspaces.js';
+
 use(sinonChai);
 
 const OTHER_WORKSPACE = 'cccccccc-1111-4222-8333-444444444444';
@@ -76,8 +78,11 @@ describe('PositionTrackingController', () => {
   let requireOrgCapability;
   let PositionTrackingController;
 
-  // The organization's own workspace is deliberately another one: it must never be used.
-  const organization = () => ({ getSemrushWorkspaceId: () => OTHER_WORKSPACE, getId: () => ORG_ID });
+  // The workspace of the path is the one linked to the organization, unless a test says otherwise.
+  const organization = (linked = WORKSPACE_ID) => ({
+    getSemrushWorkspaceId: () => linked, getId: () => ORG_ID,
+  });
+  const light = (items) => ({ 'GET /v1/workspaces/light': [200, items] });
   const projectPath = `/v1/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}`;
   const projectsPath = `/v2/workspaces/${WORKSPACE_ID}/projects`;
   const targetPath = `${projectPath}/targets/${TARGET_ID}`;
@@ -213,7 +218,8 @@ describe('PositionTrackingController', () => {
   });
 
   describe('workspaces', () => {
-    it('lists the caller\'s workspaces that have SEO, by title', async () => {
+    it('lists the linked workspace and its sub-workspaces the caller has, the linked one first', async () => {
+      authorizeOrgAccess.resolves({ organization: organization(OTHER_WORKSPACE) });
       const api = useApi({
         'GET /v1/workspaces/light': [200, [
           {
@@ -225,6 +231,16 @@ describe('PositionTrackingController', () => {
           },
           { title: 'No id', products: ['seo'] },
           { id: 'no-products', title: 'No products' },
+          // The caller's other workspaces, which are not this organization's.
+          {
+            id: 'dddddddd-1111-4222-8333-444444444444', title: 'Another customer', parent_id: '', products: ['seo'],
+          },
+          {
+            id: 'eeeeeeee-1111-4222-8333-444444444444', title: 'A grandchild', parent_id: WORKSPACE_ID, products: ['seo'],
+          },
+          {
+            id: 'ffffffff-1111-4222-8333-444444444444', title: 'Aardvark', parent_id: OTHER_WORKSPACE.toUpperCase(), products: ['seo'],
+          },
         ]],
       });
       const res = await controller().listWorkspaces(fakeContext({ params: { workspaceId: undefined } }));
@@ -235,24 +251,114 @@ describe('PositionTrackingController', () => {
             id: OTHER_WORKSPACE, title: 'Parent', parentId: null, parentTitle: null, role: null,
           },
           {
+            id: 'ffffffff-1111-4222-8333-444444444444', title: 'Aardvark', parentId: OTHER_WORKSPACE.toUpperCase(), parentTitle: null, role: null,
+          },
+          {
             id: WORKSPACE_ID, title: 'Samsung', parentId: OTHER_WORKSPACE, parentTitle: 'Parent', role: 'role/workspace/admin',
           },
         ],
+        linkedWorkspaceId: OTHER_WORKSPACE,
       });
       expect(api.calls).to.have.length(1);
       expect(api.calls[0].headers.Authorization).to.equal(`Bearer ${IMS_TOKEN}`);
     });
 
-    it('answers an empty list for a caller without any', async () => {
-      useApi({ 'GET /v1/workspaces/light': [200, []] });
-      expect(await json(await controller().listWorkspaces(fakeContext()))).to.deep.equal({ workspaces: [] });
+    it('answers an empty list for a caller without any of the organization\'s workspaces', async () => {
+      useApi(light([{ id: OTHER_WORKSPACE, title: 'Another customer', products: ['seo'] }]));
+      expect(await json(await controller().listWorkspaces(fakeContext()))).to.deep.equal({
+        workspaces: [], linkedWorkspaceId: WORKSPACE_ID,
+      });
     });
 
-    it('sorts untitled workspaces without failing', async () => {
-      useApi({ 'GET /v1/workspaces/light': [200, [{ id: 'b', products: ['seo'] }, { id: 'a', title: 'A', products: ['seo'] }, { id: 'c', products: ['seo'] }]] });
+    it('answers an empty list, without asking Semrush, for an organization without a linked workspace', async () => {
+      for (const linked of [null, '', '  ', 42]) {
+        authorizeOrgAccess.resolves({ organization: organization(linked) });
+        const api = useApi({});
+        // eslint-disable-next-line no-await-in-loop
+        expect(await json(await controller().listWorkspaces(fakeContext()))).to.deep.equal({
+          workspaces: [], linkedWorkspaceId: null,
+        });
+        expect(api.calls).to.have.length(0);
+      }
+      authorizeOrgAccess.resolves({ organization: {} });
+      expect((await json(await controller().listWorkspaces(fakeContext()))).linkedWorkspaceId).to.equal(null);
+    });
+
+    it('sorts untitled sub-workspaces without failing', async () => {
+      useApi(light([
+        { id: 'b', parent_id: WORKSPACE_ID, products: ['seo'] },
+        {
+          id: 'a', title: 'A', parent_id: WORKSPACE_ID, products: ['seo'],
+        },
+        { id: 'c', parent_id: WORKSPACE_ID, products: ['seo'] },
+      ]));
       const body = await json(await controller().listWorkspaces(fakeContext()));
       expect(body.workspaces.map((w) => w.id)).to.have.members(['a', 'b', 'c']);
       expect(body.workspaces[0].title).to.equal(null);
+    });
+
+    describe('a workspace route', () => {
+      const CHILD = 'dddddddd-1111-4222-8333-444444444444';
+      const targets = (workspaceId) => ({
+        [`GET /v1/workspaces/${workspaceId}/projects/${PROJECT_ID}`]: ownProject,
+        [`GET /v1/workspaces/${workspaceId}/projects/${PROJECT_ID}/targets?live=false&limit=10000`]: [200, { items: [] }],
+      });
+      const listTargets = (workspaceId) => controller().listTargets(
+        fakeContext({ params: { workspaceId, projectId: PROJECT_ID } }),
+      );
+
+      beforeEach(() => clearOrgWorkspaceCache());
+
+      it('serves a sub-workspace of the linked workspace, asking Semrush for the family once', async () => {
+        const api = useApi({
+          ...light([{
+            id: CHILD, title: 'Child', parent_id: WORKSPACE_ID, products: ['seo'],
+          }]),
+          ...targets(CHILD),
+        });
+        expect((await listTargets(CHILD)).status).to.equal(200);
+        expect((await listTargets(CHILD)).status).to.equal(200);
+        expect(api.calls.filter((c) => c.key === 'GET /v1/workspaces/light')).to.have.length(1);
+      });
+
+      it('refuses a workspace that is not in the organization\'s family, with 404', async () => {
+        const api = useApi({
+          ...light([{
+            id: CHILD, title: 'Elsewhere', parent_id: OTHER_WORKSPACE, products: ['seo'],
+          }]),
+          ...targets(CHILD),
+        });
+        const res = await listTargets(CHILD);
+        expect(res.status).to.equal(404);
+        expect((await json(res)).code).to.equal('workspaceNotInOrganization');
+        // Nothing of that workspace is read, and a refusal is not remembered.
+        expect(api.calls.map((c) => c.key)).to.deep.equal(['GET /v1/workspaces/light']);
+        await listTargets(CHILD);
+        expect(api.calls).to.have.length(2);
+      });
+
+      it('refuses every workspace for an organization without a linked workspace', async () => {
+        authorizeOrgAccess.resolves({ organization: organization(null) });
+        const api = useApi(targets(WORKSPACE_ID));
+        const res = await listTargets(WORKSPACE_ID);
+        expect(res.status).to.equal(404);
+        expect((await json(res)).code).to.equal('workspaceNotLinked');
+        expect(api.calls).to.have.length(0);
+      });
+
+      it('asks again once the remembered membership has expired', async () => {
+        const clock = sandbox.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+        const api = useApi({
+          ...light([{
+            id: CHILD, title: 'Child', parent_id: WORKSPACE_ID, products: ['seo'],
+          }]),
+          ...targets(CHILD),
+        });
+        await listTargets(CHILD);
+        clock.tick(FAMILY_CACHE_TTL_MS + 1);
+        await listTargets(CHILD);
+        expect(api.calls.filter((c) => c.key === 'GET /v1/workspaces/light')).to.have.length(2);
+      });
     });
 
     it('treats an unexpected shape as an upstream error', async () => {

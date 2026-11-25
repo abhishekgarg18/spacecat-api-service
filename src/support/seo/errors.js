@@ -52,6 +52,8 @@ export const SEO_ERROR_MESSAGES = Object.freeze({
   seoAccessDenied: 'The caller has no access to the SEO data of this organization',
   seoNotAvailable: 'SEO data is not available for this organization',
   seoProductNotEnabled: 'The SEO product is not enabled for this organization',
+  workspaceNotLinked: 'No Semrush workspace is linked to this organization',
+  workspaceNotInOrganization: 'The workspace is not the workspace linked to this organization or one of its sub-workspaces',
   noDataInWindow: 'The data source has no data in the requested window',
   unknownOperation: 'Unknown SEO operation',
   brandNotFound: 'Brand not found for this organization',

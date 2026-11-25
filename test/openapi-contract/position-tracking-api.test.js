@@ -89,9 +89,10 @@ describe('Position Tracking OpenAPI contract', () => {
     }
   });
 
-  it('lists the caller\'s workspaces', () => {
+  it('lists the organization\'s workspaces and names the linked one', () => {
     const list = spec.paths[`${PT}/workspaces`].get.responses['200'].content['application/json'].schema;
-    expect(list.required).to.deep.equal(['workspaces']);
+    expect(list.required).to.deep.equal(['workspaces', 'linkedWorkspaceId']);
+    expect(list.properties.linkedWorkspaceId.type).to.deep.equal(['string', 'null']);
     expect(list.properties.workspaces.items.properties)
       .to.have.keys('id', 'title', 'parentId', 'parentTitle', 'role');
   });

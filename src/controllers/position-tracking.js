@@ -27,6 +27,9 @@ import { createTimeBudget, requestArrivalMs } from '../support/seo/time-budget.j
 import {
   createPositionTrackingUsersClient, ProjectDomainNotSetError,
 } from '../support/position-tracking/users-api-client.js';
+import {
+  familyOf, linkedWorkspaceId, requireOrgWorkspace,
+} from '../support/position-tracking/org-workspaces.js';
 
 export const PT_ENGINES = Object.freeze(['google', 'bing', 'baidu']);
 export const PT_DEVICES = Object.freeze(['desktop', 'mobile', 'tablet']);
@@ -129,9 +132,10 @@ export default function PositionTrackingController(context, log, env) {
 
   /**
    * The Users API client for the request: the caller's IMS token and, for a workspace route,
-   * the workspace named in the path.
+   * the workspace named in the path. That workspace has to be the one linked to the
+   * organization or one of its sub-workspaces.
    */
-  async function resolveClient(ctx, budget, { workspace }) {
+  async function resolveClient(ctx, budget, { workspace, organization }) {
     let workspaceId;
     if (workspace) {
       workspaceId = ctx?.params?.workspaceId;
@@ -143,12 +147,20 @@ export default function PositionTrackingController(context, log, env) {
       'promise-token exchange',
       () => resolveSemrushImsToken(ctx, log, 'seo'),
     );
-    return createPositionTrackingUsersClient({
+    const clientFor = (id) => createPositionTrackingUsersClient({
       env,
       imsToken,
-      workspaceId,
+      workspaceId: id,
       timeoutMs: () => budget.callBudgetMs(),
     });
+    if (workspace) {
+      await requireOrgWorkspace({
+        organization,
+        workspaceId,
+        listWorkspaces: () => clientFor(undefined).listWorkspaces(),
+      });
+    }
+    return clientFor(workspaceId);
   }
 
   /** The project, when it exists in the workspace. */
@@ -248,8 +260,8 @@ export default function PositionTrackingController(context, log, env) {
             }, denied.status);
           }
         }
-        const client = await resolveClient(ctx, budget, { workspace });
-        const result = await action(ctx, client);
+        const client = await resolveClient(ctx, budget, { workspace, organization });
+        const result = await action(ctx, client, organization);
         return result === undefined
           ? new Response(null, { status: 204 })
           : createResponse(result, status);
@@ -259,10 +271,21 @@ export default function PositionTrackingController(context, log, env) {
     };
   }
 
-  /** The caller's Semrush workspaces that have the SEO product. */
-  const listWorkspaces = handler(async (ctx, client) => ({
-    workspaces: await client.listWorkspaces(),
-  }), { workspace: false });
+  /**
+   * The workspace linked to the organization and its sub-workspaces, as far as the caller has
+   * a role in them and they have the SEO product; the linked workspace first.
+   */
+  const listWorkspaces = handler(async (ctx, client, organization) => {
+    const parentId = linkedWorkspaceId(organization);
+    if (!parentId) {
+      // Nothing to read from Semrush: the organization has no workspace to choose from.
+      return { workspaces: [], linkedWorkspaceId: null };
+    }
+    return {
+      workspaces: familyOf(parentId, await client.listWorkspaces()),
+      linkedWorkspaceId: parentId,
+    };
+  }, { workspace: false });
 
   const searchLocations = handler(async (ctx, client) => {
     const url = new URL(ctx?.request?.url ?? 'https://pt.invalid/');

@@ -275,6 +275,10 @@ export function createPositionTrackingUsersClient({
      */
     async listProjects() {
       const projects = [];
+      // Semrush has repeated a project across pages (seen in production): the list is keyed
+      // by id, and the rows read, not the distinct projects, say when the listing is done.
+      const seen = new Set();
+      let rows = 0;
       let truncated = false;
       for (let page = 1; page <= PROJECTS_MAX_PAGES; page += 1) {
         const query = new URLSearchParams({
@@ -284,14 +288,20 @@ export function createPositionTrackingUsersClient({
         // eslint-disable-next-line no-await-in-loop
         const body = await call('GET', `${root}/v2/${ws}/projects?${query}`);
         const items = itemsOf(body, 'GET', 'projects');
-        projects.push(...items.map((item) => ({
-          id: item?.id,
-          title: item?.title ?? null,
-          domain: item?.domain ?? null,
-          publishStatus: item?.publish_status ?? null,
-        })));
+        rows += items.length;
+        for (const item of items) {
+          if (!seen.has(item?.id)) {
+            seen.add(item?.id);
+            projects.push({
+              id: item?.id,
+              title: item?.title ?? null,
+              domain: item?.domain ?? null,
+              publishStatus: item?.publish_status ?? null,
+            });
+          }
+        }
         const total = Number.isFinite(body?.total) ? body.total : 0;
-        if (items.length === 0 || projects.length >= total) {
+        if (items.length === 0 || rows >= total) {
           break;
         }
         truncated = page === PROJECTS_MAX_PAGES;
