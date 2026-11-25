@@ -133,11 +133,14 @@ function ifNoneMatchMatches(headerValue, currentEtag) {
  * the first. Returns a proper `Site` model instance (via `Site.findById`),
  * not the raw PostgREST row, so callers can keep using model accessors.
  *
- * Matches CS-family sites two ways (covers both bases): `authoringType` is
+ * Matches CS-family and AMS sites: `authoringType` is
  * `cs`/`cs/crosswalk` (the intended signal — see spacecat-shared
- * computeExternalIds), OR `deliveryType` is `aem_cs` (fallback for a site
+ * computeExternalIds), `deliveryType` is `aem_cs` (fallback for a site
  * whose `authoringType` was never set — the actual gap this function exists
- * to cover; see Nutanix, program 136464/env 1403605).
+ * to cover; see Nutanix, program 136464/env 1403605), or `deliveryType` is
+ * `aem_ams` (AMS sites — computeExternalIds only computes the external ids
+ * for CS sites, so the primary indexed lookup always misses them and the
+ * deliveryConfig fallback is their only path).
  *
  * @param {object} dataAccess - `ctx.dataAccess` (carries `Site` + `services.postgrestClient`).
  * @param {string} programId - Cloud Manager program id (no `p` prefix).
@@ -162,7 +165,8 @@ async function findCSSiteByProgramAndEnvironmentIds(dataAccess, programId, envir
     .select('id')
     .or(`authoring_type.eq.${AUTHORING_TYPES.CS},`
       + `authoring_type.eq.${AUTHORING_TYPES.CS_CW},`
-      + `delivery_type.eq.${DELIVERY_TYPES.AEM_CS}`)
+      + `delivery_type.eq.${DELIVERY_TYPES.AEM_CS},`
+      + `delivery_type.eq.${DELIVERY_TYPES.AEM_AMS}`)
     .eq('delivery_config->>programId', programId)
     .eq('delivery_config->>environmentId', environmentId)
     // maybeSingle (not limit(1)) so >1 matching row throws PGRST116 instead of

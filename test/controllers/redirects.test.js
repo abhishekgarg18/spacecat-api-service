@@ -608,7 +608,8 @@ describe('RedirectsController', () => {
     expect(response.status).to.equal(200);
     expect(mockPostgrestClient.from.calledWith('sites')).to.be.true;
     expect(mockPostgrestClient.or.calledWith(
-      'authoring_type.eq.cs,authoring_type.eq.cs/crosswalk,delivery_type.eq.aem_cs',
+      'authoring_type.eq.cs,authoring_type.eq.cs/crosswalk,'
+      + 'delivery_type.eq.aem_cs,delivery_type.eq.aem_ams',
     )).to.be.true;
     expect(mockPostgrestClient.eq.calledWith('delivery_config->>programId', '154709')).to.be.true;
     expect(mockPostgrestClient.eq.calledWith('delivery_config->>environmentId', '1629980')).to.be.true;
@@ -641,6 +642,29 @@ describe('RedirectsController', () => {
       id: 'site-1',
       authoring_type: 'cs',
       // delivery_type intentionally absent (undefined) — mirror case of the gap.
+      'delivery_config->>programId': '154709',
+      'delivery_config->>environmentId': '1629980',
+    });
+    mockS3.s3Client.send.resolves({
+      ETag: ETAG,
+      Body: { transformToString: sandbox.stub().resolves('example.com/old https://example.com/new\n') },
+    });
+
+    const response = await controller.getRedirects(requestContext);
+
+    expect(response.status).to.equal(200);
+    expect(mockDataAccess.Site.findById.calledWith('site-1')).to.be.true;
+  });
+
+  it('deliveryConfig fallback matches AMS sites via deliveryType aem_ams '
+    + '(external ids are only computed for CS sites, so the indexed lookup always misses)', async () => {
+    mockDataAccess.Site.findByExternalOwnerIdAndExternalSiteId.resolves(null);
+    mockDataAccess.services.postgrestClient = makeEvaluatingPostgrestClient({
+      id: 'site-1',
+      // Real AMS site row: authoringType is ams (not cs), deliveryType aem_ams,
+      // and the external owner/site ids are empty — this fallback is their only path.
+      authoring_type: 'ams',
+      delivery_type: 'aem_ams',
       'delivery_config->>programId': '154709',
       'delivery_config->>environmentId': '1629980',
     });
