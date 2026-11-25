@@ -56,6 +56,9 @@ describe('ABV onboarding - runOnboarding (executor)', () => {
   let TierClient;
   let emitMetric;
   let pushCompletion;
+  let createOrFindOrganization;
+  let ensureOrgEntitlement;
+  let checkValidOrgEntitlement;
 
   let AbvOnboardingClaim;
   let Site;
@@ -81,7 +84,9 @@ describe('ABV onboarding - runOnboarding (executor)', () => {
         ASO_DEMO_ORG: DEMO_ORG,
         ASO_CRITICAL_SITES: ['crit-site'],
         ONBOARDING_GUARD_REASONS: GUARD_REASONS,
+        createOrFindOrganization,
       },
+      '../../../src/support/tier-provisioning.js': { ensureOrgEntitlement },
       '../../../src/support/brand-profile-trigger.js': { triggerBrandProfileAgent },
       '../../../src/support/metrics-emf.js': { emitMetric, resolveEnvironment: () => 'dev' },
       '../../../src/support/abv-onboarding/completion.js': { pushCompletion },
@@ -122,7 +127,13 @@ describe('ABV onboarding - runOnboarding (executor)', () => {
     triggerBrandProfileAgent = sandbox.stub().resolves('exec-1');
     checkValidEntitlement = sandbox.stub()
       .resolves({ entitlement: ent, siteEnrollment: enrollment });
-    TierClient = { createForSite: sandbox.stub().resolves({ checkValidEntitlement }) };
+    checkValidOrgEntitlement = sandbox.stub().resolves({ entitlement: ent });
+    TierClient = {
+      createForSite: sandbox.stub().resolves({ checkValidEntitlement }),
+      createForOrg: sandbox.stub().returns({ checkValidEntitlement: checkValidOrgEntitlement }),
+    };
+    createOrFindOrganization = sandbox.stub().resolves({ getId: () => 'o1' });
+    ensureOrgEntitlement = sandbox.stub().resolves(ent);
     emitMetric = sandbox.stub();
     pushCompletion = sandbox.stub().resolves();
 
@@ -600,6 +611,178 @@ describe('ABV onboarding - runOnboarding (executor)', () => {
     await expect(runOnboarding(fact, ctx)).to.be.rejectedWith(/must exceed the executor timeout/);
 
     expect(AbvOnboardingClaim.acquire).to.not.have.been.called;
+  });
+
+  // ADR-0014 A6-5 items 2 and 3: a fact without a domain onboards the org only.
+  describe('org-only fact (no domain)', () => {
+    const orgOnlyFact = {
+      factId: 'f-2',
+      imsOrgId: fact.imsOrgId,
+      brandName: 'Example',
+      subject: 'x@AdobeID',
+      orgOnly: true,
+    };
+    const orgOnlyAcquired = () => ({
+      acquired: true,
+      claim: { imsOrgId: fact.imsOrgId, baseURL: 'org-only', holder: 'h2' },
+    });
+
+    it('keys the claim on the org-only sentinel, never a site baseURL', async () => {
+      AbvOnboardingClaim.acquire.resolves(orgOnlyAcquired());
+      const { runOnboarding, ORG_ONLY_CLAIM_KEY } = await loadWithStubs();
+
+      await runOnboarding(orgOnlyFact, ctx);
+
+      expect(ORG_ONLY_CLAIM_KEY).to.equal('org-only');
+      expect(AbvOnboardingClaim.acquire).to.have.been.calledOnceWithExactly({
+        imsOrgId: fact.imsOrgId, baseURL: 'org-only', factId: 'f-2', leaseMs: 900000,
+      });
+    });
+
+    it('creates the org and its LLMO entitlement, finalizes COMPLETED, pushes ONBOARDED with only entitlementId', async () => {
+      AbvOnboardingClaim.acquire.resolves(orgOnlyAcquired());
+      const org = { getId: () => 'o1' };
+      createOrFindOrganization.resolves(org);
+      const { runOnboarding } = await loadWithStubs();
+
+      await runOnboarding(orgOnlyFact, ctx);
+
+      expect(createOrFindOrganization).to.have.been.calledOnceWith(fact.imsOrgId, ctx);
+      expect(ensureOrgEntitlement).to.have.been.calledOnceWithExactly(ctx, org, 'LLMO', ctx.log);
+      expect(AbvOnboardingClaim.finalize).to.have.been.calledOnceWithExactly(
+        orgOnlyAcquired().claim,
+        { status: 'COMPLETED', artifacts: { entitlementId: 'e1' } },
+      );
+      expect(pushCompletion).to.have.been.calledOnce;
+      const [signal] = pushCompletion.firstCall.args;
+      expect(signal).to.include({ status: 'ONBOARDED', imsOrgId: fact.imsOrgId, correlationId: 'f-2' });
+      expect(signal.artifacts).to.deep.equal({ entitlementId: 'e1' });
+    });
+
+    it('skips the site guard, the site onboarding and the brand-profile trigger', async () => {
+      AbvOnboardingClaim.acquire.resolves(orgOnlyAcquired());
+      const { runOnboarding } = await loadWithStubs();
+
+      await runOnboarding(orgOnlyFact, ctx);
+
+      expect(validateSiteNotOnboarded).to.not.have.been.called;
+      expect(performLlmoOnboarding).to.not.have.been.called;
+      expect(triggerBrandProfileAgent).to.not.have.been.called;
+      expect(Site.findByBaseURL).to.not.have.been.called;
+      expect(TierClient.createForSite).to.not.have.been.called;
+    });
+
+    it('redelivery of a COMPLETED org-only claim whose entitlement still holds -> idempotent ONBOARDED', async () => {
+      AbvOnboardingClaim.acquire.resolves({
+        acquired: false, claim: { status: 'COMPLETED', artifacts: { entitlementId: 'e1' } },
+      });
+      const { runOnboarding } = await loadWithStubs();
+
+      await runOnboarding(orgOnlyFact, ctx);
+
+      expect(TierClient.createForOrg).to.have.been.calledOnceWith(ctx, sinon.match.any, 'LLMO');
+      expect(Site.findById).to.not.have.been.called;
+      expect(createOrFindOrganization).to.not.have.been.called;
+      expect(AbvOnboardingClaim.finalize).to.not.have.been.called;
+      expect(pushCompletion).to.have.been.calledOnce.and.have.been.calledWithMatch({
+        status: 'ONBOARDED', artifacts: { entitlementId: 'e1' },
+      });
+    });
+
+    const staleOrgOnly = [
+      ['the org no longer exists', () => Organization.findByImsOrgId.onFirstCall().resolves(null)],
+      ['the entitlement is no longer valid', () => checkValidOrgEntitlement.onFirstCall().resolves({})],
+      ['the entitlement id changed', () => checkValidOrgEntitlement.onFirstCall().resolves({ entitlement: { getId: () => 'e-other' } })],
+      ['the claim has no stored entitlementId', () => {}],
+    ];
+    staleOrgOnly.forEach(([name, arrange], i) => {
+      it(`COMPLETED org-only claim but ${name} -> invalidate on the sentinel key and re-run`, async () => {
+        const artifacts = i === 3 ? {} : { entitlementId: 'e1' };
+        AbvOnboardingClaim.acquire.onFirstCall().resolves({
+          acquired: false, claim: { status: 'COMPLETED', artifacts },
+        });
+        AbvOnboardingClaim.acquire.onSecondCall().resolves(orgOnlyAcquired());
+        arrange();
+        const { runOnboarding } = await loadWithStubs();
+
+        await runOnboarding(orgOnlyFact, ctx);
+
+        expect(AbvOnboardingClaim.invalidate).to.have.been.calledOnceWithExactly({
+          imsOrgId: fact.imsOrgId, baseURL: 'org-only',
+        });
+        expect(ensureOrgEntitlement).to.have.been.calledOnce;
+        expect(pushCompletion).to.have.been.calledOnce.and.have.been.calledWithMatch({ status: 'ONBOARDED' });
+      });
+    });
+
+    it('a live IN_PROGRESS org-only claim -> retry, logged with the org-only key', async () => {
+      AbvOnboardingClaim.acquire.resolves({ acquired: false, claim: { status: 'IN_PROGRESS' } });
+      const { runOnboarding } = await loadWithStubs();
+
+      await expect(runOnboarding(orgOnlyFact, ctx)).to.be.rejectedWith(`${fact.imsOrgId}/org-only`);
+      expect(ctx.log.info).to.have.been.calledWithMatch(/org-only; retry required/);
+      expect(pushCompletion).to.not.have.been.called;
+    });
+
+    [
+      ['createOrFindOrganization', () => createOrFindOrganization.rejects(new Error('db down'))],
+      ['ensureOrgEntitlement', () => ensureOrgEntitlement.rejects(new Error('db down'))],
+    ].forEach(([name, arrange]) => {
+      it(`${name} throws -> release the claim FAILED and retry, no BEP completion`, async () => {
+        AbvOnboardingClaim.acquire.resolves(orgOnlyAcquired());
+        arrange();
+        const { runOnboarding } = await loadWithStubs();
+
+        await expect(runOnboarding(orgOnlyFact, ctx)).to.be.rejectedWith('db down');
+        expect(AbvOnboardingClaim.finalize).to.have.been.calledOnce.and.have.been.calledWithMatch(
+          sinon.match.any,
+          { status: 'FAILED' },
+        );
+        expect(pushCompletion).to.not.have.been.called;
+      });
+    });
+
+    it('a denied OPERATOR authorization -> release the claim and retry, no org created', async () => {
+      AbvOnboardingClaim.acquire.resolves(orgOnlyAcquired());
+      const { runOnboarding } = await esmock('../../../src/support/abv-onboarding/executor.js', {
+        '@adobe-aem-sites/spacecat-shared-tier-client': { default: TierClient },
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js': {
+          Entitlement: { PRODUCT_CODES: { LLMO: 'LLMO' } },
+        },
+        '../../../src/controllers/llmo/llmo-onboarding.js': {
+          authorizeLlmoOnboarding: sandbox.stub().resolves({ allowed: false, reason: 'nope' }),
+          createOrFindOrganization,
+        },
+        '../../../src/support/tier-provisioning.js': { ensureOrgEntitlement },
+        '../../../src/support/abv-onboarding/completion.js': { pushCompletion },
+      });
+
+      await expect(runOnboarding(orgOnlyFact, ctx)).to.be.rejectedWith(/not authorized/);
+      expect(createOrFindOrganization).to.not.have.been.called;
+      expect(AbvOnboardingClaim.finalize).to.have.been.calledOnce.and.have.been.calledWithMatch(
+        orgOnlyAcquired().claim,
+        { status: 'FAILED' },
+      );
+      expect(pushCompletion).to.not.have.been.called;
+    });
+
+    [
+      ['the org lookup', () => Organization.findByImsOrgId.rejects(new Error('lookup down'))],
+      ['the entitlement check', () => checkValidOrgEntitlement.rejects(new Error('lookup down'))],
+    ].forEach(([name, arrange]) => {
+      it(`COMPLETED org-only claim but ${name} throws -> retry, never treated as stale`, async () => {
+        AbvOnboardingClaim.acquire.resolves({
+          acquired: false, claim: { status: 'COMPLETED', artifacts: { entitlementId: 'e1' } },
+        });
+        arrange();
+        const { runOnboarding } = await loadWithStubs();
+
+        await expect(runOnboarding(orgOnlyFact, ctx)).to.be.rejectedWith('lookup down');
+        expect(AbvOnboardingClaim.invalidate).to.not.have.been.called;
+        expect(createOrFindOrganization).to.not.have.been.called;
+        expect(pushCompletion).to.not.have.been.called;
+      });
+    });
   });
 
   describe('with the REAL validateSiteNotOnboarded (only SharePoint + dataAccess stubbed)', () => {

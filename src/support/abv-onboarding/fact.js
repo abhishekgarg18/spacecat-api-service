@@ -140,14 +140,17 @@ export function validateFact(b = {}) {
       || Number.isNaN(Date.parse(b.occurredAt)))) {
     return { ok: false, code: 400, message: 'bad occurredAt' };
   }
-  if (!hasText(b.domain)) {
-    return { ok: false, code: 400, message: 'missing domain' };
+  // ADR-0014 A6-5: a fact without a domain onboards the org only (no site). `null` and a
+  // blank string count as absent (tolerant reader), as for brandName.
+  if (b.domain !== undefined && b.domain !== null && typeof b.domain !== 'string') {
+    return { ok: false, code: 400, message: 'bad domain' };
   }
+  const orgOnly = typeof b.domain !== 'string' || b.domain.trim() === '';
   if (!hasText(b.companyName)) {
     return { ok: false, code: 400, message: 'missing companyName' };
   }
 
-  const domain = b.domain.trim();
+  const domain = orgOnly ? '' : b.domain.trim();
   const companyName = b.companyName.trim();
   if (domain.length > MAX_DOMAIN_LENGTH) {
     return { ok: false, code: 400, message: 'domain is too long' };
@@ -174,25 +177,23 @@ export function validateFact(b = {}) {
       return { ok: false, code: 400, message: 'bad brandName' };
     }
   }
+  const fact = {
+    specVersion: b.specVersion,
+    type: b.type,
+    factId: b.factId,
+    occurredAt: b.occurredAt,
+    imsOrgId: canonicalImsOrgId(b.imsOrgId),
+    subject: b.subject,
+    ...(hasOrgAdminId && { orgAdminId: b.orgAdminId }),
+    brandName,
+  };
+  if (orgOnly) {
+    return { ok: true, fact: { ...fact, orgOnly: true } };
+  }
   const parsed = parseDomainToBaseURL(domain);
   if (!parsed.ok) {
     return { ok: false, code: 400, message: 'invalid domain' };
   }
-  const { baseURL } = parsed;
 
-  return {
-    ok: true,
-    fact: {
-      specVersion: b.specVersion,
-      type: b.type,
-      factId: b.factId,
-      occurredAt: b.occurredAt,
-      imsOrgId: canonicalImsOrgId(b.imsOrgId),
-      subject: b.subject,
-      ...(hasOrgAdminId && { orgAdminId: b.orgAdminId }),
-      domain,
-      baseURL,
-      brandName,
-    },
-  };
+  return { ok: true, fact: { ...fact, domain, baseURL: parsed.baseURL } };
 }

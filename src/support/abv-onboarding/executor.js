@@ -18,16 +18,27 @@ import {
   LLMO_ONBOARDING_POLICIES,
   validateSiteNotOnboarded,
   generateDataFolder,
+  createOrFindOrganization,
   ASO_DEMO_ORG, // imported module constant (NOT an env var)
   ASO_CRITICAL_SITES,
   ONBOARDING_GUARD_REASONS as REASONS,
 } from '../../controllers/llmo/llmo-onboarding.js';
 import { triggerBrandProfileAgent } from '../brand-profile-trigger.js';
+import { ensureOrgEntitlement } from '../tier-provisioning.js';
 import { emitMetric, resolveEnvironment } from '../metrics-emf.js';
 import { pushCompletion } from './completion.js';
 import { isPromptSuggestionFailure } from '../prompt-suggestion-schedules.js';
 
 const METRICS_NAMESPACE = 'Mysticat/AbvOnboarding';
+
+/**
+ * Claim key of an org-only fact (ADR-0014 A6-5): the claim is keyed on
+ * (imsOrgId, baseURL), and the claim model requires a non-empty baseURL. Every site key is
+ * an `https://` URL (`parseDomainToBaseURL`), so this value never collides with one.
+ */
+export const ORG_ONLY_CLAIM_KEY = 'org-only';
+
+const claimKey = (fact) => (fact.orgOnly ? ORG_ONLY_CLAIM_KEY : fact.baseURL);
 
 // Generic reasons sent to BEP; the internal guard message stays in our logs only.
 const CONFLICT_REASON = 'domain is already onboarded for another organization';
@@ -150,6 +161,55 @@ async function finishOnboarding(fact, context) {
 }
 
 /**
+ * Org-only onboarding (ADR-0014 A6-5): creates or finds the SpaceCat Organization and
+ * ensures its LLMO entitlement, under the OPERATOR authorization. No site, no enrollment,
+ * no brand-profile trigger: ABV adds the first site on the customer's first sign-in.
+ *
+ * @param {object} fact - A validated org-only fact.
+ * @param {object} context
+ * @returns {Promise<{ status: string, artifacts: { entitlementId: string } }>}
+ */
+async function finishOrgOnlyOnboarding(fact, context) {
+  const authorization = await authorizeLlmoOnboarding({
+    policy: LLMO_ONBOARDING_POLICIES.OPERATOR,
+    imsOrgId: fact.imsOrgId,
+  }, context);
+  if (authorization?.allowed !== true) {
+    throw new Error(`org-only onboarding not authorized for ${fact.imsOrgId}`);
+  }
+  const organization = await createOrFindOrganization(fact.imsOrgId, context);
+  const entitlement = await ensureOrgEntitlement(
+    context,
+    organization,
+    EntitlementModel.PRODUCT_CODES.LLMO,
+    context.log,
+  );
+  return { status: 'ONBOARDED', artifacts: { entitlementId: entitlement.getId() } };
+}
+
+/**
+ * Checks that a COMPLETED org-only claim still holds: the org exists and its LLMO
+ * entitlement is still the stored one. Dependency errors propagate (retried).
+ *
+ * @param {object} fact
+ * @param {object} artifacts - `{ entitlementId }` from the claim.
+ * @param {object} context
+ * @returns {Promise<boolean>}
+ */
+async function orgOnlyArtifactsHold(fact, artifacts, context) {
+  if (!artifacts?.entitlementId) {
+    return false;
+  }
+  const org = await context.dataAccess.Organization.findByImsOrgId(fact.imsOrgId);
+  if (!org) {
+    return false;
+  }
+  const tierClient = TierClient.createForOrg(context, org, EntitlementModel.PRODUCT_CODES.LLMO);
+  const { entitlement } = await tierClient.checkValidEntitlement();
+  return Boolean(entitlement) && entitlement.getId() === artifacts.entitlementId;
+}
+
+/**
  * Checks that a COMPLETED claim's stored artifacts still hold: the site exists, belongs
  * to the target org and still has its LLMO config; the org's LLMO entitlement is still
  * the stored one and the site is still enrolled. An LLMO offboard revokes the enrollment
@@ -183,6 +243,59 @@ async function completedArtifactsHold(fact, artifacts, context) {
 }
 
 /**
+ * Runs the site guard for a fact with a domain and maps it to the terminal outcome:
+ * onboard (fresh or resume), CONFLICT, or FAILED. Throws for a retryable state.
+ *
+ * @param {object} fact
+ * @param {object} context
+ * @returns {Promise<{ status: string, artifacts?: object, reason?: string, warning?: string }>}
+ */
+async function siteOnboardingOutcome(fact, context) {
+  const { log, env, dataAccess } = context;
+  const { Site, Organization } = dataAccess;
+  // The guard reports caught dependency failures as retryable rather than throwing.
+  const existing = await Site.findByBaseURL(fact.baseURL);
+  const org = await Organization.findByImsOrgId(fact.imsOrgId);
+  const dataFolder = generateDataFolder(fact.baseURL, env.ENV);
+  const check = await validateSiteNotOnboarded(fact.baseURL, fact.imsOrgId, dataFolder, context);
+
+  const owner = existing?.getOrganizationId();
+  const sameTargetOrg = Boolean(existing) && owner === org?.getId();
+  const critical = Boolean(existing) && ASO_CRITICAL_SITES.includes(existing.getId());
+  const differentRealOrg = Boolean(existing) && !sameTargetOrg
+    && owner !== env.DEFAULT_ORGANIZATION_ID && owner !== ASO_DEMO_ORG;
+
+  if (check.isValid) {
+    return finishOnboarding(fact, context);
+  }
+  if (check.retryable) {
+    throw new Error(check.error);
+  }
+  if (check.reason === REASONS.CRITICAL
+    || (check.reason === REASONS.FOLDER_EXISTS && critical)) {
+    log.warn(`ABV: ${fact.baseURL} is an ASO critical site; not onboarding (${check.error})`);
+    return { status: 'FAILED', reason: FAILED_REASONS.CRITICAL };
+  }
+  if (check.reason === REASONS.DIFFERENT_ORG
+    || (check.reason === REASONS.FOLDER_EXISTS && differentRealOrg)) {
+    log.info(`ABV: ${fact.baseURL} belongs to another org; CONFLICT (${check.error})`);
+    return { status: 'CONFLICT', reason: CONFLICT_REASON };
+  }
+  if (check.reason === REASONS.FOLDER_EXISTS && sameTargetOrg) {
+    // Our OWN prior/partial run (reclaimed crash, or already-onboarded same org):
+    // "folder exists" is not a failure; resume via idempotent get-or-create.
+    return finishOnboarding(fact, context);
+  }
+  if (check.reason === REASONS.FOLDER_EXISTS) {
+    // Orphan data folder (no site) or a default/demo-org site with a folder: every
+    // retry would see the same state, so this is terminal.
+    log.warn(`ABV: data folder for ${fact.baseURL} exists without a site in the target org; FAILED (${check.error})`);
+    return { status: 'FAILED', reason: FAILED_REASONS.FOLDER_EXISTS };
+  }
+  throw new Error(check.error || 'onboarding guard rejected without a definitive reason');
+}
+
+/**
  * Executes the ABV FREE_TRIAL onboarding for one fact, exactly once per invocation:
  * acquire the durable per-`(org,domain)` claim (compare-and-set) -> run the guard +
  * idempotent onboarding while holding the lease -> finalize the claim (COMPLETED last)
@@ -197,7 +310,7 @@ async function completedArtifactsHold(fact, artifacts, context) {
  */
 export async function runOnboarding(fact, context) {
   const { log, env, dataAccess } = context;
-  const { AbvOnboardingClaim, Site, Organization } = dataAccess;
+  const { AbvOnboardingClaim } = dataAccess;
   if (!AbvOnboardingClaim) {
     throw new Error('ABV: AbvOnboardingClaim model is not available (requires @adobe-aem-sites/spacecat-shared-data-access >= 4.36.0)');
   }
@@ -225,19 +338,21 @@ export async function runOnboarding(fact, context) {
   // 1) Acquire the durable claim (compare-and-set). Succeeds for no-claim, a
   //    FAILED/CONFLICT claim, or an expired-lease IN_PROGRESS (crashed holder).
   //    NEVER a COMPLETED claim (the permanent success marker).
+  const key = claimKey(fact);
   const acquire = () => AbvOnboardingClaim.acquire({
-    imsOrgId: fact.imsOrgId, baseURL: fact.baseURL, factId: fact.factId, leaseMs,
+    imsOrgId: fact.imsOrgId, baseURL: key, factId: fact.factId, leaseMs,
   });
+  const artifactsHold = fact.orgOnly ? orgOnlyArtifactsHold : completedArtifactsHold;
   let acq = await acquire();
   let reacquiredAfterStale = false;
   if (!acq.acquired && acq.claim.status === 'COMPLETED') {
     // Redelivery of a finished onboarding: idempotent ONBOARDED from stored artifacts,
     // but only while they still hold (site deleted/re-parented or entitlement revoked
     // outside the offboard flow leaves the claim stale).
-    if (await completedArtifactsHold(fact, acq.claim.artifacts, context)) {
+    if (await artifactsHold(fact, acq.claim.artifacts, context)) {
       return pushOnce({ status: 'ONBOARDED', artifacts: acq.claim.artifacts });
     }
-    log.warn(`ABV: COMPLETED claim for ${fact.imsOrgId}/${fact.baseURL} is stale; invalidating and re-running`);
+    log.warn(`ABV: COMPLETED claim for ${fact.imsOrgId}/${key} is stale; invalidating and re-running`);
     emitMetric(
       { name: 'AbvOnboardingStaleClaim', value: 1, unit: 'Count' },
       { environment: resolveEnvironment(env), namespace: METRICS_NAMESPACE },
@@ -247,55 +362,22 @@ export async function runOnboarding(fact, context) {
     // delete each other's fresh claim; the holder-fenced finalize limits that to a
     // duplicate run + push (BEP keeps the first completion). A status-conditional
     // invalidate in spacecat-shared/data-service would close it.
-    await AbvOnboardingClaim.invalidate({ imsOrgId: fact.imsOrgId, baseURL: fact.baseURL });
+    await AbvOnboardingClaim.invalidate({ imsOrgId: fact.imsOrgId, baseURL: key });
     acq = await acquire();
     reacquiredAfterStale = true;
   }
   if (!acq.acquired) {
     log.info(reacquiredAfterStale
-      ? `ABV: lost the re-acquire after invalidating a stale claim for ${fact.imsOrgId}/${fact.baseURL} (concurrent redelivery); retry required`
-      : `ABV: onboarding already in progress for ${fact.imsOrgId}/${fact.baseURL}; retry required`);
-    throw new Error(`ABV onboarding in progress for ${fact.imsOrgId}/${fact.baseURL}`);
+      ? `ABV: lost the re-acquire after invalidating a stale claim for ${fact.imsOrgId}/${key} (concurrent redelivery); retry required`
+      : `ABV: onboarding already in progress for ${fact.imsOrgId}/${key}; retry required`);
+    throw new Error(`ABV onboarding in progress for ${fact.imsOrgId}/${key}`);
   }
 
-  // The guard reports caught dependency failures as retryable rather than throwing.
   let outcome;
   try {
-    const existing = await Site.findByBaseURL(fact.baseURL);
-    const org = await Organization.findByImsOrgId(fact.imsOrgId);
-    const dataFolder = generateDataFolder(fact.baseURL, env.ENV);
-    const check = await validateSiteNotOnboarded(fact.baseURL, fact.imsOrgId, dataFolder, context);
-
-    const owner = existing?.getOrganizationId();
-    const sameTargetOrg = Boolean(existing) && owner === org?.getId();
-    const critical = Boolean(existing) && ASO_CRITICAL_SITES.includes(existing.getId());
-    const differentRealOrg = Boolean(existing) && !sameTargetOrg
-      && owner !== env.DEFAULT_ORGANIZATION_ID && owner !== ASO_DEMO_ORG;
-
-    if (check.isValid) {
-      outcome = await finishOnboarding(fact, context);
-    } else if (check.retryable) {
-      throw new Error(check.error);
-    } else if (check.reason === REASONS.CRITICAL
-      || (check.reason === REASONS.FOLDER_EXISTS && critical)) {
-      log.warn(`ABV: ${fact.baseURL} is an ASO critical site; not onboarding (${check.error})`);
-      outcome = { status: 'FAILED', reason: FAILED_REASONS.CRITICAL };
-    } else if (check.reason === REASONS.DIFFERENT_ORG
-      || (check.reason === REASONS.FOLDER_EXISTS && differentRealOrg)) {
-      log.info(`ABV: ${fact.baseURL} belongs to another org; CONFLICT (${check.error})`);
-      outcome = { status: 'CONFLICT', reason: CONFLICT_REASON };
-    } else if (check.reason === REASONS.FOLDER_EXISTS && sameTargetOrg) {
-      // Our OWN prior/partial run (reclaimed crash, or already-onboarded same org):
-      // "folder exists" is not a failure; resume via idempotent get-or-create.
-      outcome = await finishOnboarding(fact, context);
-    } else if (check.reason === REASONS.FOLDER_EXISTS) {
-      // Orphan data folder (no site) or a default/demo-org site with a folder: every
-      // retry would see the same state, so this is terminal.
-      log.warn(`ABV: data folder for ${fact.baseURL} exists without a site in the target org; FAILED (${check.error})`);
-      outcome = { status: 'FAILED', reason: FAILED_REASONS.FOLDER_EXISTS };
-    } else {
-      throw new Error(check.error || 'onboarding guard rejected without a definitive reason');
-    }
+    outcome = fact.orgOnly
+      ? await finishOrgOnlyOnboarding(fact, context)
+      : await siteOnboardingOutcome(fact, context);
   } catch (e) {
     log.error(`ABV onboarding attempt failed for factId=${fact.factId}: ${e.message}`);
     try {

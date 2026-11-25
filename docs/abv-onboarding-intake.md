@@ -32,7 +32,12 @@ pushes one completion back to BEP. There is no separate executor Lambda.
    are trimmed and length-capped. `domain` must be a bare public registrable host (optionally
    with an `http(s)://` scheme; no port, path, query, fragment or credentials; IP literals,
    `localhost` and single-label hosts are rejected, like the site-only onboarding path), and the
-   site is always keyed as `https://<host>`. `factId`/`subject` are printable ASCII (≤ 256),
+   site is always keyed as `https://<host>`. `domain` is optional (BE ADR-0014 A6-5): a fact
+   without it (absent, `null` or blank) is an **org-only** onboarding - the executor creates or
+   finds the SpaceCat organization and ensures its LLMO entitlement under the `OPERATOR`
+   policy, skips the site guard, the site onboarding and the brand-profile trigger, keys the
+   claim on `(imsOrgId, "org-only")` and answers `ONBOARDED` with only `entitlementId`; ABV adds
+   the first site at the customer's first sign-in. `factId`/`subject` are printable ASCII (≤ 256),
    `companyName` has no control characters or `<`/`>`, and `occurredAt` (optional) must be an
    RFC 3339 date-time. `specVersion` may be any minor of major 1; unknown fields are ignored.
    Since `1.1` an optional `brandName` is the onboarding brand (trimmed; empty, over 256

@@ -151,6 +151,33 @@ export default function abvOnboardingTests(getHttpClient, resetData, deps = {}) 
         });
       });
 
+      it('202 + dispatches an org-only fact (no domain) unchanged, without a domain (ADR-0014 A6-5)', async () => {
+        adminOrgsStub.resolves([{ orgRef: ABV_FACT_IMS_ORG_ID }]);
+        const orgOnlyFact = validFact();
+        delete orgOnlyFact.domain;
+
+        const res = await postIntake(orgOnlyFact, { token: abvToken });
+
+        expect(res.status).to.equal(202);
+        expect(res.body).to.deep.equal({
+          status: 'accepted',
+          imsOrgId: ABV_FACT_IMS_ORG_ID,
+          factId: ABV_FACT_ID,
+        });
+        expect(adminOrgsStub.calledOnceWith(ABV_FACT_SUBJECT)).to.equal(true);
+        expect(sendStub.calledOnce).to.equal(true);
+        const payload = JSON.parse(Buffer.from(sendStub.firstCall.args[0].input.Payload).toString('utf8'));
+        expect(payload.type).to.equal('abv-onboarding-run');
+        const dispatched = JSON.parse(payload.fact);
+        expect(dispatched).to.include({
+          factId: ABV_FACT_ID,
+          imsOrgId: ABV_FACT_IMS_ORG_ID,
+          subject: ABV_FACT_SUBJECT,
+          companyName: 'ABV NewCo',
+        });
+        expect(dispatched).to.not.have.property('domain');
+      });
+
       it('403 for an S2S consumer without organization:create (no admin bypass)', async () => {
         const http = getHttpClient();
         // CONSUMER_1 (s2sConsumerReadOnly) holds site:read/write — not organization:create.

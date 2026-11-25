@@ -334,10 +334,48 @@ describe('ABV onboarding - validateFact', () => {
     expect(r.message).to.match(/subject/);
   });
 
-  it('rejects a missing domain', () => {
+  // ADR-0014 A6-5 item 1: a fact without a domain is valid and onboards the org only.
+  it('accepts a fact without a domain as an org-only onboarding', () => {
     const r = validateFact(without('domain'));
+    expect(r.ok).to.be.true;
+    expect(r.fact.orgOnly).to.be.true;
+    expect(r.fact).to.not.have.any.keys('domain', 'baseURL');
+    expect(r.fact.imsOrgId).to.equal('A1B2C3D4E5F6A7B8C9D0E1F2@AdobeOrg');
+    expect(r.fact.brandName).to.equal('Example');
+  });
+
+  [['null', null], ['an empty string', ''], ['whitespace', '   ']].forEach(([name, domain]) => {
+    it(`treats ${name} as an absent domain (org-only)`, () => {
+      const r = validateFact({ ...GOOD, domain });
+      expect(r.ok).to.be.true;
+      expect(r.fact.orgOnly).to.be.true;
+      expect(r.fact).to.not.have.any.keys('domain', 'baseURL');
+    });
+  });
+
+  it('keeps the brandName of an org-only fact', () => {
+    const r = validateFact({ ...without('domain'), brandName: ' Brand ' });
+    expect(r.ok).to.be.true;
+    expect(r.fact.brandName).to.equal('Brand');
+  });
+
+  it('rejects a non-string domain', () => {
+    const r = validateFact({ ...GOOD, domain: 42 });
     expect(r.code).to.equal(400);
-    expect(r.message).to.match(/domain/);
+    expect(r.message).to.equal('bad domain');
+  });
+
+  it('a fact with a domain is not org-only', () => {
+    const r = validateFact(GOOD);
+    expect(r.fact).to.not.have.property('orgOnly');
+  });
+
+  it('an org-only fact still requires companyName', () => {
+    const copy = without('domain');
+    delete copy.companyName;
+    const r = validateFact(copy);
+    expect(r.code).to.equal(400);
+    expect(r.message).to.match(/companyName/);
   });
 
   it('rejects a missing companyName', () => {
