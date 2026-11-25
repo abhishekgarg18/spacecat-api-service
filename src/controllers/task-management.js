@@ -50,6 +50,10 @@ const SUPPORTED_PROVIDERS = new Set(['jira_cloud']);
 // Only `description` is supported for now.
 const CUSTOM_FIELD_SOURCES = ['description'];
 const CUSTOM_FIELD_ID_REGEX = /^customfield_\d+$/;
+// Optional per-entry issue-type filter: non-empty array of non-empty names, or absent (all types).
+const isValidIssueTypes = (v) => v === undefined
+  || (Array.isArray(v) && v.length > 0 && v.every((t) => hasText(t?.trim?.())));
+const normalizeIssueType = (t) => String(t).trim().toLowerCase();
 
 // Ticket creation modes.
 // 'individual': one ticket per suggestion (N→N). N>1 returns 207 Multi-Status.
@@ -191,6 +195,9 @@ function TaskManagementController(context) {
    * arbitrary Jira fields. Malformed entries (unknown source, invalid field id) are skipped with a
    * warning; an entry whose source value is empty is skipped silently. A well-formed id that the
    * target Jira project/issue type cannot accept is still rejected by Jira.
+   * An entry may carry `issueTypes` (names, case-insensitive) to apply only to those issue types;
+   * entries without it apply to all. For one source, entries naming the request's issue type
+   * (`data.issueType ?? 'Task'`) replace the all-types ones.
    * Returns { fields, sources } (sources = request fields consumed, so the caller can omit the
    * standard Jira field they replace), or undefined when nothing applies so callers send exactly
    * what they sent before.
@@ -200,11 +207,12 @@ function TaskManagementController(context) {
     if (!Array.isArray(entries)) {
       return undefined;
     }
-    const fields = {};
-    const sources = new Set();
+    const issueType = normalizeIssueType(data.issueType ?? 'Task');
+    const applicable = [];
     entries.forEach((entry) => {
       const wellFormed = CUSTOM_FIELD_SOURCES.includes(entry?.source)
-        && CUSTOM_FIELD_ID_REGEX.test(entry?.fieldId);
+        && CUSTOM_FIELD_ID_REGEX.test(entry?.fieldId)
+        && isValidIssueTypes(entry?.issueTypes);
       if (!wellFormed) {
         // Bounded: log only the two keys, never the raw config entry.
         log.warn({
@@ -212,11 +220,27 @@ function TaskManagementController(context) {
           source: String(entry?.source).slice(0, 50),
           fieldId: String(entry?.fieldId).slice(0, 50),
         }, 'Skipping invalid task-management customFields entry');
-      } else if (hasText(data[entry.source]?.trim?.())) {
-        fields[entry.fieldId] = data[entry.source];
-        sources.add(entry.source);
+        return;
+      }
+      const specific = entry.issueTypes !== undefined;
+      const appliesToType = !specific
+        || entry.issueTypes.some((t) => normalizeIssueType(t) === issueType);
+      if (appliesToType && hasText(data[entry.source]?.trim?.())) {
+        applicable.push({ entry, specific });
       }
     });
+    // For one source, entries naming this issue type replace the generic (all-types) ones.
+    const specificSources = new Set(
+      applicable.filter((a) => a.specific).map((a) => a.entry.source),
+    );
+    const fields = {};
+    const sources = new Set();
+    applicable
+      .filter((a) => a.specific || !specificSources.has(a.entry.source))
+      .forEach(({ entry }) => {
+        fields[entry.fieldId] = data[entry.source];
+        sources.add(entry.source);
+      });
     return sources.size > 0 ? { fields, sources } : undefined;
   }
 

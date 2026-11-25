@@ -1135,6 +1135,71 @@ describe('TaskManagementController', () => {
         expect(fields.fieldId).to.equal('bad');
       });
 
+      describe('per-issue-type mapping', () => {
+        const typed = [
+          { fieldId: 'customfield_10099', source: 'description', issueTypes: ['Story'] },
+          { fieldId: 'customfield_10100', source: 'description', issueTypes: ['Bug', 'Defect'] },
+        ];
+
+        it('uses the entry naming the request issue type', async () => {
+          const bug = await send(orgWithCustomFields(typed), { issueType: 'Bug' });
+          expect(bug.args.customFields).to.deep.equal({ customfield_10100: DESCRIPTION });
+          const story = await send(orgWithCustomFields(typed), { issueType: 'Story' });
+          expect(story.args.customFields).to.deep.equal({ customfield_10099: DESCRIPTION });
+        });
+
+        it('matches issue type names case-insensitively and trimmed', async () => {
+          const { args } = await send(orgWithCustomFields(typed), { issueType: ' bUg ' });
+          expect(args.customFields).to.deep.equal({ customfield_10100: DESCRIPTION });
+        });
+
+        it('keeps the standard description when no entry matches the issue type', async () => {
+          const { args } = await send(orgWithCustomFields(typed), { issueType: 'Epic' });
+          expect(args).to.not.have.property('customFields');
+          expect(args.description).to.equal(DESCRIPTION);
+        });
+
+        it('defaults the issue type to Task when the request omits it', async () => {
+          const { args } = await send(orgWithCustomFields([
+            { fieldId: 'customfield_10205', source: 'description', issueTypes: ['Task'] },
+          ]));
+          expect(args.customFields).to.deep.equal({ customfield_10205: DESCRIPTION });
+        });
+
+        it('lets a matching typed entry replace the all-types one', async () => {
+          const org = orgWithCustomFields([
+            { fieldId: 'customfield_10200', source: 'description' },
+            ...typed,
+          ]);
+          const bug = await send(org, { issueType: 'Bug' });
+          expect(bug.args.customFields).to.deep.equal({ customfield_10100: DESCRIPTION });
+          const task = await send(org, { issueType: 'Task' });
+          expect(task.args.customFields).to.deep.equal({ customfield_10200: DESCRIPTION });
+        });
+
+        [[], [''], 'Bug', [1]].forEach((bad) => {
+          it(`skips and warns on invalid issueTypes ${JSON.stringify(bad)}`, async () => {
+            const { args } = await send(orgWithCustomFields([
+              { fieldId: 'customfield_10099', source: 'description', issueTypes: bad },
+            ]));
+            expect(args).to.not.have.property('customFields');
+            expect(args.description).to.equal(DESCRIPTION);
+            expect(logWarnStub).to.have.been.calledOnce;
+          });
+        });
+
+        it('applies the typed mapping in the individual batch path', async () => {
+          const org = orgWithCustomFields(typed);
+          const { stub } = await send(org, {
+            issueType: 'Bug',
+            suggestionIds: [SUGGESTION_ID, 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee'],
+          });
+          stub.getCalls().forEach((call) => {
+            expect(call.args[0].customFields).to.deep.equal({ customfield_10100: DESCRIPTION });
+          });
+        });
+      });
+
       it('maps only configured fields and ignores a client-supplied customFields body', async () => {
         const { args } = await send(
           orgWithCustomFields([{ fieldId: 'customfield_10099', source: 'description' }]),
